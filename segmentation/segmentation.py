@@ -98,6 +98,12 @@ class ConnectedComponentsSegmenter(Segmenter):
         connectedness = self.params['connectedness']
         min_area = self.params['min_area']
 
+        if image.ndim == 3:
+            image = cv2.cvtColor(
+                (image * 255).astype(np.uint8) if image.dtype != np.uint8 else image,
+                cv2.COLOR_BGR2GRAY
+            ).astype(np.float32)
+
         binary = (image > threshold).astype(np.uint8) * 255
         num_labels, label_map, stats, centroids = cv2.connectedComponentsWithStats(
             binary, connectivity=connectedness
