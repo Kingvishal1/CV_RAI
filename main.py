@@ -15,7 +15,7 @@ def main():
     n = len(methods) + 1
     fig, axes = plt.subplots(1, n, figsize=(5 * n, 5))
 
-    axes[0].imshow(img)
+    axes[0].imshow(img[:, :, ::-1])
     axes[0].set_title("Original")
     axes[0].axis("off")
 
@@ -23,7 +23,7 @@ def main():
         segm = SEGMENTERS[name](**params)
         labels = segm.segment(img)
         ax.imshow(labels, cmap="nipy_spectral")
-        ax.set_title(f"{segm.name}\n{labels.max()} segments")
+        ax.set_title(f"{segm.name}\n{labels.max()+1} segments")
         ax.axis("off")
 
     plt.tight_layout()
