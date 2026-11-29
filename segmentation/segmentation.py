@@ -1,3 +1,4 @@
+from abc import ABC, abstractmethod
 import numpy as np
 import cv2
 
@@ -11,140 +12,157 @@ def load_image(image_path):
     return img, gray_img
 
 
-def kmeans(image, k, max_iter=100):
-    """
-    K-means segmentation using cv2.kmeans.
-    Works on both grayscale (H, W) and RGB (H, W, 3) images.
+class Segmenter(ABC):
+    """Base interface for all segmentation methods."""
 
-    Parameters
-    ----------
-    image: input image (float32), grayscale or RGB
-    k: number of clusters
-    max_iter: maximum iterations
+    def __init__(self, **params):
+        self.params = params
 
-    Returns
-    ----------
-    centers: cluster centres (k, channels)
-    labels: label image (H, W) with values 0..k-1
-    """
-    h, w = image.shape[:2]
+    @property
+    def name(self):
+        return self.__class__.__name__
 
-    if image.ndim == 2:
-        samples = image.reshape(-1, 1)
-    else:
-        samples = image.reshape(-1, image.shape[2])
+    @abstractmethod
+    def segment(self, image):
+        """
+        Run segmentation on an image.
 
-    criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, max_iter, 1e-4)
-    _, labels, centers = cv2.kmeans(
-        samples, k, None, criteria, attempts=10, flags=cv2.KMEANS_PP_CENTERS
-    )
+        Parameters
+        ----------
+        image: input image (np.ndarray)
 
-    labels = labels.flatten().reshape(h, w).astype(np.uint8)
-    return centers, labels
+        Returns
+        ----------
+        label_map: (H, W) integer array of segment labels
+        """
+        pass
+
+    def __repr__(self):
+        return f"{self.name}({self.params})"
 
 
-def region_growing(img, seed, thresh, connectedness=4):
-    """
-    Region growing via cv2.floodFill.
+class KMeansSegmenter(Segmenter):
+    """K-means segmentation. Works on grayscale or RGB."""
 
-    Parameters
-    ----------
-    img: grayscale image [H, W], float32 or uint8
-    seed: (x, y) seed pixel coordinate
-    thresh: intensity tolerance for growing
-    connectedness: 4 or 8
+    def __init__(self, k=2, max_iter=100):
+        super().__init__(k=k, max_iter=max_iter)
 
-    Returns
-    ----------
-    mask: binary mask [H, W] of the grown region
-    """
-    h, w = img.shape[:2]
-    mask = np.zeros((h + 2, w + 2), dtype=np.uint8)
+    def segment(self, image):
+        h, w = image.shape[:2]
+        k = self.params['k']
+        max_iter = self.params['max_iter']
 
-    flags = connectedness
-    flags |= (255 << 8)  # fill mask with value 255
-    flags |= cv2.FLOODFILL_MASK_ONLY
+        if image.ndim == 2:
+            samples = image.reshape(-1, 1)
+        else:
+            samples = image.reshape(-1, image.shape[2])
 
-    work_img = img.copy()
-    cv2.floodFill(work_img, mask, seed, 0, loDiff=thresh, upDiff=thresh, flags=flags)
+        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, max_iter, 1e-4)
+        _, labels, centers = cv2.kmeans(
+            samples, k, None, criteria, attempts=10, flags=cv2.KMEANS_PP_CENTERS
+        )
 
-    return mask[1:-1, 1:-1]
+        self.centers = centers
+        return labels.flatten().reshape(h, w).astype(np.uint8)
 
 
-def connected_components(binary_img, connectedness=4):
-    """
-    Connected-component labeling using cv2.connectedComponentsWithStats.
+class RegionGrowingSegmenter(Segmenter):
+    """Region growing via cv2.floodFill."""
 
-    Parameters
-    ----------
-    binary_img: binary image [H, W] (nonzero = foreground)
-    connectedness: 4 or 8
+    def __init__(self, seed=(0, 0), thresh=0.4, connectedness=4):
+        super().__init__(seed=seed, thresh=thresh, connectedness=connectedness)
 
-    Returns
-    ----------
-    num_labels: number of labels (including background as 0)
-    label_map: labeled image [H, W]
-    stats: stats array (num_labels, 5) — [x, y, w, h, area] per component
-    centroids: centroid array (num_labels, 2)
-    """
-    binary_uint8 = (binary_img > 0).astype(np.uint8) * 255
-    num_labels, label_map, stats, centroids = cv2.connectedComponentsWithStats(
-        binary_uint8, connectivity=connectedness
-    )
-    return num_labels, label_map, stats, centroids
+    def segment(self, image):
+        h, w = image.shape[:2]
+        seed = self.params['seed']
+        thresh = self.params['thresh']
+        connectedness = self.params['connectedness']
+
+        mask = np.zeros((h + 2, w + 2), dtype=np.uint8)
+        flags = connectedness | (255 << 8) | cv2.FLOODFILL_MASK_ONLY
+
+        work_img = image.copy()
+        cv2.floodFill(work_img, mask, seed, 0, loDiff=thresh, upDiff=thresh, flags=flags)
+
+        return mask[1:-1, 1:-1]
 
 
-def watershed(img, binary_fg=None, kernel_size=3):
-    """
-    Watershed segmentation using cv2.watershed.
+class ConnectedComponentsSegmenter(Segmenter):
+    """Connected-component labeling on a binary image."""
 
-    Parameters
-    ----------
-    img: BGR color image (uint8)
-    binary_fg: optional binary foreground mask (uint8/float).
-               If None, Otsu thresholding is used to generate one.
-    kernel_size: morphological kernel size for noise removal
+    def __init__(self, threshold=0.4, connectedness=4, min_area=0):
+        super().__init__(threshold=threshold, connectedness=connectedness, min_area=min_area)
 
-    Returns
-    ----------
-    labels: label image [H, W] where:
-            -1 = boundary, 0 = background, 1+ = segment IDs
-    num_segments: number of distinct segments (excluding background)
-    """
-    if binary_fg is None:
-        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-        _, binary_fg = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
-    else:
-        binary_fg = (binary_fg > 0).astype(np.uint8) * 255
+    def segment(self, image):
+        threshold = self.params['threshold']
+        connectedness = self.params['connectedness']
+        min_area = self.params['min_area']
 
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+        binary = (image > threshold).astype(np.uint8) * 255
+        num_labels, label_map, stats, centroids = cv2.connectedComponentsWithStats(
+            binary, connectivity=connectedness
+        )
 
-    # Remove noise with morphological opening
-    opening = cv2.morphologyEx(binary_fg, cv2.MORPH_OPEN, kernel, iterations=2)
+        self.num_labels = num_labels
+        self.stats = stats
+        self.centroids = centroids
 
-    # Sure background — dilate to expand background region
-    sure_bg = cv2.dilate(opening, kernel, iterations=3)
+        if min_area > 0:
+            for i in range(1, num_labels):
+                if stats[i, cv2.CC_STAT_AREA] < min_area:
+                    label_map[label_map == i] = 0
 
-    # Sure foreground — distance transform + threshold
-    dist_transform = cv2.distanceTransform(opening, cv2.DIST_L2, 5)
-    _, sure_fg = cv2.threshold(dist_transform, 0.5 * dist_transform.max(), 255, 0)
-    sure_fg = sure_fg.astype(np.uint8)
+        return label_map
 
-    # Unknown region = sure_bg - sure_fg
-    unknown = cv2.subtract(sure_bg, sure_fg)
 
-    # Marker labeling
-    num_labels, markers = cv2.connectedComponents(sure_fg)
+class WatershedSegmenter(Segmenter):
+    """Marker-based watershed segmentation."""
 
-    # Shift markers so background is 1 (not 0), unknown is 0
-    markers = markers + 1
-    markers[unknown == 255] = 0
+    def __init__(self, binary_fg=None, kernel_size=3, dist_thresh_ratio=0.5):
+        super().__init__(kernel_size=kernel_size, dist_thresh_ratio=dist_thresh_ratio)
+        self.binary_fg = binary_fg
 
-    # Apply watershed
-    labels = cv2.watershed(img, markers)
+    def segment(self, image):
+        kernel_size = self.params['kernel_size']
+        dist_thresh_ratio = self.params['dist_thresh_ratio']
 
-    # Adjust: background=0, boundaries=-1, segments start at 1
-    # watershed sets boundaries to -1, background marker was 1
-    num_segments = num_labels - 1  # exclude background marker
+        # Ensure uint8 BGR for cv2.watershed
+        if image.dtype != np.uint8:
+            img_uint8 = (image * 255).astype(np.uint8)
+        else:
+            img_uint8 = image
 
-    return labels, num_segments
+        if self.binary_fg is None:
+            gray = cv2.cvtColor(img_uint8, cv2.COLOR_BGR2GRAY)
+            _, fg = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        else:
+            fg = (self.binary_fg > 0).astype(np.uint8) * 255
+
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+
+        opening = cv2.morphologyEx(fg, cv2.MORPH_OPEN, kernel, iterations=2)
+        sure_bg = cv2.dilate(opening, kernel, iterations=3)
+
+        dist_transform = cv2.distanceTransform(opening, cv2.DIST_L2, 5)
+        _, sure_fg = cv2.threshold(dist_transform, dist_thresh_ratio * dist_transform.max(), 255, 0)
+        sure_fg = sure_fg.astype(np.uint8)
+
+        unknown = cv2.subtract(sure_bg, sure_fg)
+
+        num_labels, markers = cv2.connectedComponents(sure_fg)
+        markers = markers + 1
+        markers[unknown == 255] = 0
+
+        labels = cv2.watershed(img_uint8, markers)
+
+        self.num_segments = num_labels - 1
+        return labels
+
+
+# Registry for easy looping
+SEGMENTERS = {
+    'kmeans': KMeansSegmenter,
+    'region_growing': RegionGrowingSegmenter,
+    'connected_components': ConnectedComponentsSegmenter,
+    'watershed': WatershedSegmenter,
+}
