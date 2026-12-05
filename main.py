@@ -30,6 +30,14 @@ def main():
     if hybrid.ellipse_fit is not None:
         warped_hybrid = warp_ellipse_to_disk(img_u8, hybrid.ellipse_fit, output_size=256)
 
+    # ========== Centroid of the AO (centre of the fitted ellipse) ==========
+    centroids = {}
+    for name, segmenter in [("B-R", br), ("Hybrid", hybrid)]:
+        if segmenter.ellipse_fit is not None:
+            cx, cy = segmenter.ellipse_fit[0]
+            centroids[name] = (cx, cy)
+            print(f"{name} centroid: ({cx:.1f}, {cy:.1f})")
+
     # ========== Display ==========
     fig, axes = plt.subplots(2, 3, figsize=(15, 10))
     fig.suptitle("Segmentation + Perspective Warp", fontsize=16, fontweight='bold')
@@ -59,6 +67,11 @@ def main():
         axes[1, 2].set_title("Warped (256×256)")
     else:
         axes[1, 2].text(0.5, 0.5, "No ellipse", ha='center', va='center')
+
+    # Mark the centroid on each mask
+    for ax, name in [(axes[0, 1], "B-R"), (axes[1, 1], "Hybrid")]:
+        if name in centroids:
+            ax.plot(*centroids[name], 'r+', markersize=15, markeredgewidth=2)
 
     for ax in axes.flat:
         ax.axis("off")
