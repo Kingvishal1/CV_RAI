@@ -1,11 +1,12 @@
 """
 Task 1c: ROC curves for segmentation methods on the test set (Easy, Medium, Hard).
 
-Two methods are compared:
+Three methods are compared:
   1. Colour (B - R) + ellipse fit   — varies the B-R threshold
   2. Hybrid (B-R ellipse + Canny)   — varies the B-R threshold
+  3. Canny + Colour (no ellipse)    — varies the B-R threshold
 
-Run:  python evals.py      -> prints tables and saves roc.png
+Run:  python evals.py      -> prints tables and saves evals/roc.png
 """
 import glob
 import os
@@ -25,6 +26,8 @@ ALL_SETS = ["Easy", "Medium", "Hard"]
 # Thresholds to sweep for each method
 BR_THRESHOLDS = list(range(0, 62, 2))
 HYBRID_THRESHOLDS = list(range(0, 62, 2))
+CANNY_THRESHOLDS = list(range(0, 62, 2))
+HSV_THRESHOLDS = list(range(0, 62, 2))  # sweeps s_low (saturation lower bound)
 
 
 # --------------- Method 1: B-R + ellipse ---------------
@@ -50,6 +53,54 @@ def segment_hybrid(img_u8, thresh):
         color_thresh=thresh,
         canny_low=50, canny_high=100,
         dilate_iter=10, morph_ksize=5, edge_close_ksize=15,
+    )
+    mask = segm.segment(img_float)
+    return (mask > 0).astype(np.uint8)
+
+
+# --------------- Method 3: Canny + Colour (no ellipse) ---------------
+
+def segment_canny(img_u8, thresh):
+    """Canny colour pipeline without ellipse prior. Returns a 0/1 mask."""
+    img_float = img_u8.astype(np.float32) / 255.0
+    segm = SEGMENTERS['canny_color'](
+        blur_ksize=5, blur_sigma=2.0,
+        color_thresh=thresh,
+        canny_low=50, canny_high=100,
+        dilate_iter=10, morph_ksize=5, edge_close_ksize=15,
+    )
+    mask = segm.segment(img_float)
+    return (mask > 0).astype(np.uint8)
+
+
+# --------------- Method 4: HSV + Ellipse ---------------
+
+# Blue hue centre ~100 in OpenCV HSV (0-180 scale)
+_HSV_H_CENTRE = 100
+
+def segment_hsv(img_u8, thresh):
+    """HSV thresholding with ellipse fit. Sweeps combined H+S strictness.
+
+    thresh=0  → H=[0,180], S=[0,255]  (accept everything)
+    thresh=60 → H=[70,130], S=[60,255] (very selective)
+
+    H narrows symmetrically around blue centre (100).
+    S floor rises linearly with thresh.
+    V is always [0,255] (ignored).
+    """
+    img_float = img_u8.astype(np.float32) / 255.0
+    # Hue: narrow from [0,180] toward [70,130] as thresh increases
+    h_half = int(90 - thresh * 90 / 60)  # 90 → ~0 as thresh → 60
+    h_low = max(_HSV_H_CENTRE - h_half, 0)
+    h_high = min(_HSV_H_CENTRE + h_half, 180)
+    # Saturation: floor rises with thresh
+    s_low = thresh
+
+    segm = SEGMENTERS['hsv_ellipse'](
+        blur_ksize=5, blur_sigma=2.0,
+        h_low=h_low, h_high=h_high,
+        s_low=s_low, s_high=255,
+        v_low=0, v_high=255,
     )
     mask = segm.segment(img_float)
     return (mask > 0).astype(np.uint8)
@@ -98,11 +149,15 @@ def evaluate(data, segment_fn, thresholds, label):
 SEG_FN_MAP = {
     "segment_br": segment_br,
     "segment_hybrid": segment_hybrid,
+    "segment_canny": segment_canny,
+    "segment_hsv": segment_hsv,
 }
 
 METHODS = [
-    ("B-R + Ellipse", "segment_br",     BR_THRESHOLDS,     "o-", "tab:blue"),
-    ("Hybrid",        "segment_hybrid", HYBRID_THRESHOLDS, "^-", "tab:green"),
+    ("B-R + Ellipse",  "segment_br",     BR_THRESHOLDS,     "o-", "tab:blue"),
+    ("Hybrid",         "segment_hybrid", HYBRID_THRESHOLDS, "^-", "tab:green"),
+     # ("Canny + Colour", "segment_canny",  CANNY_THRESHOLDS,  "s-", "tab:red"),
+    ("HSV + Ellipse",  "segment_hsv",    HSV_THRESHOLDS,    "D-", "tab:orange"),
 ]
 
 
@@ -172,6 +227,8 @@ def main():
 
     # Plot
     fig, axes = plt.subplots(1, len(ALL_SETS), figsize=(8 * len(ALL_SETS), 7))
+    if len(ALL_SETS) == 1:
+        axes = [axes]
 
     for ax, difficulty in zip(axes, ALL_SETS):
         n_imgs = len(paths_by_set[difficulty])
@@ -195,7 +252,7 @@ def main():
         ax.grid(alpha=0.3)
 
     plt.tight_layout()
-    plt.savefig("roc.png", dpi=110)
+    plt.savefig("evals/roc.png", dpi=110)
     plt.show()
 
 
