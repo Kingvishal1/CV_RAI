@@ -41,135 +41,181 @@ class Segmenter(ABC):
         return f"{self.name}({self.params})"
 
 
-class KMeansSegmenter(Segmenter):
-    """K-means segmentation. Works on grayscale or RGB."""
+class BREllipseSegmenter(Segmenter):
+    """
+    B-R (blue minus red) colour thresholding with ellipse fit.
 
-    def __init__(self, k=2, max_iter=100):
-        super().__init__(k=k, max_iter=max_iter)
+    Pipeline:
+    1. Gaussian blur
+    2. B-R blueness map → threshold → binary mask
+    3. Morph open (remove specks) + morph close (fill holes)
+    4. Find contours → biggest → convex hull → ellipse fit
+    5. Fill the fitted ellipse as the final mask
+    """
 
-    def segment(self, image):
-        h, w = image.shape[:2]
-        k = self.params['k']
-        max_iter = self.params['max_iter']
-
-        if image.ndim == 2:
-            samples = image.reshape(-1, 1)
-        else:
-            samples = image.reshape(-1, image.shape[2])
-
-        criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, max_iter, 1e-4)
-        _, labels, centers = cv2.kmeans(
-            samples, k, None, criteria, attempts=10, flags=cv2.KMEANS_PP_CENTERS
+    def __init__(self, blur_ksize=5, blur_sigma=1.0,
+                 color_thresh=22, morph_open_ksize=5, morph_close_ksize=31):
+        super().__init__(
+            blur_ksize=blur_ksize, blur_sigma=blur_sigma,
+            color_thresh=color_thresh,
+            morph_open_ksize=morph_open_ksize, morph_close_ksize=morph_close_ksize,
         )
 
-        self.centers = centers
-        return labels.flatten().reshape(h, w).astype(np.uint8)
-
-
-class RegionGrowingSegmenter(Segmenter):
-    """Region growing via cv2.floodFill."""
-
-    def __init__(self, seed=(0, 0), thresh=0.4, connectedness=4):
-        super().__init__(seed=seed, thresh=thresh, connectedness=connectedness)
-
     def segment(self, image):
-        h, w = image.shape[:2]
-        seed = self.params['seed']
-        thresh = self.params['thresh']
-        connectedness = self.params['connectedness']
-
-        mask = np.zeros((h + 2, w + 2), dtype=np.uint8)
-        flags = connectedness | (255 << 8) | cv2.FLOODFILL_MASK_ONLY
-
-        work_img = image.copy()
-        cv2.floodFill(work_img, mask, seed, 0, loDiff=thresh, upDiff=thresh, flags=flags)
-
-        return mask[1:-1, 1:-1]
-
-
-class ConnectedComponentsSegmenter(Segmenter):
-    """Connected-component labeling on a binary image."""
-
-    def __init__(self, threshold=0.4, connectedness=4, min_area=0):
-        super().__init__(threshold=threshold, connectedness=connectedness, min_area=min_area)
-
-    def segment(self, image):
-        threshold = self.params['threshold']
-        connectedness = self.params['connectedness']
-        min_area = self.params['min_area']
-
-        if image.ndim == 3:
-            if image.dtype != np.uint8:
-                image = cv2.cvtColor((image * 255).astype(np.uint8), cv2.COLOR_BGR2GRAY)
-            else:
-                image = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-            image = image.astype(np.float32) / 255.0
-
-        binary = (image > threshold).astype(np.uint8) * 255
-        num_labels, label_map, stats, centroids = cv2.connectedComponentsWithStats(
-            binary, connectivity=connectedness
-        )
-
-        self.num_labels = num_labels
-        self.stats = stats
-        self.centroids = centroids
-
-        if min_area > 0:
-            for i in range(1, num_labels):
-                if stats[i, cv2.CC_STAT_AREA] < min_area:
-                    label_map[label_map == i] = 0
-
-        return label_map
-
-
-class WatershedSegmenter(Segmenter):
-    """Marker-based watershed segmentation."""
-
-    def __init__(self, binary_fg=None, kernel_size=3, dist_thresh_ratio=0.5):
-        super().__init__(kernel_size=kernel_size, dist_thresh_ratio=dist_thresh_ratio)
-        self.binary_fg = binary_fg
-
-    def segment(self, image):
-        kernel_size = self.params['kernel_size']
-        dist_thresh_ratio = self.params['dist_thresh_ratio']
-
-        # Ensure uint8 BGR for cv2.watershed
         if image.dtype != np.uint8:
             img_uint8 = (image * 255).astype(np.uint8)
         else:
-            img_uint8 = image
+            img_uint8 = image.copy()
 
-        if self.binary_fg is None:
-            gray = cv2.cvtColor(img_uint8, cv2.COLOR_BGR2GRAY)
-            _, fg = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY_INV + cv2.THRESH_OTSU)
+        # Step 1: Gaussian blur
+        bk = self.params['blur_ksize']
+        bs = self.params['blur_sigma']
+        blurred = cv2.GaussianBlur(img_uint8, (bk, bk), bs)
+
+        # Step 2: B-R colour mask
+        B = blurred[:, :, 0].astype(int)
+        R = blurred[:, :, 2].astype(int)
+        blueness = np.clip(B - R, 0, 255).astype(np.uint8)
+        color_mask = (blueness > self.params['color_thresh']).astype(np.uint8)
+
+        # Step 3: Morph cleanup
+        ok = self.params['morph_open_ksize']
+        ck = self.params['morph_close_ksize']
+        color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_OPEN,
+                                       cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ok, ok)))
+        color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_CLOSE,
+                                       cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
+
+        # Step 4: Ellipse fit
+        contours, _ = cv2.findContours(color_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        contours = [c for c in contours if len(c) >= 5]
+
+        ellipse_mask = np.zeros(color_mask.shape, np.uint8)
+        ellipse_fit = None
+        if contours:
+            biggest = max(contours, key=cv2.contourArea)
+            hull = cv2.convexHull(biggest)
+            ellipse_fit = cv2.fitEllipse(hull if len(hull) >= 5 else biggest)
+            cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+
+        # Store intermediates
+        self.blurred = blurred
+        self.blueness = blueness
+        self.color_mask = color_mask * 255
+        self.ellipse_mask = ellipse_mask
+        self.ellipse_fit = ellipse_fit
+        self.contours = contours
+
+        return ellipse_mask
+
+
+class HybridSegmenter(Segmenter):
+    """
+    Combines B-R ellipse fit and Canny colour fill.
+
+    Pipeline:
+    1. Run both methods independently
+    2. Intersect Canny mask with the ellipse — keeps Canny's precise boundary
+       but only within the ellipse region (removes false positives)
+    3. Union with the ellipse — fills any gaps the Canny missed
+       using the ellipse as a shape prior
+    4. Final result: ellipse-shaped overall, with Canny-refined edges
+    """
+
+    def __init__(self, blur_ksize=5, blur_sigma=1.0,
+                 color_thresh=22, canny_low=50, canny_high=100,
+                 dilate_iter=10, morph_ksize=5, edge_close_ksize=15,
+                 morph_close_ksize=31, ellipse_weight=0.0):
+        super().__init__(
+            blur_ksize=blur_ksize, blur_sigma=blur_sigma,
+            color_thresh=color_thresh,
+            canny_low=canny_low, canny_high=canny_high,
+            dilate_iter=dilate_iter, morph_ksize=morph_ksize,
+            edge_close_ksize=edge_close_ksize,
+            morph_close_ksize=morph_close_ksize,
+            ellipse_weight=ellipse_weight,
+        )
+
+    def segment(self, image):
+        if image.dtype != np.uint8:
+            img_uint8 = (image * 255).astype(np.uint8)
         else:
-            fg = (self.binary_fg > 0).astype(np.uint8) * 255
+            img_uint8 = image.copy()
 
-        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (kernel_size, kernel_size))
+        bk = self.params['blur_ksize']
+        bs = self.params['blur_sigma']
+        blurred = cv2.GaussianBlur(img_uint8, (bk, bk), bs)
 
-        opening = cv2.morphologyEx(fg, cv2.MORPH_OPEN, kernel, iterations=2)
-        sure_bg = cv2.dilate(opening, kernel, iterations=3)
+        # ---- B-R colour mask ----
+        B = blurred[:, :, 0].astype(int)
+        R = blurred[:, :, 2].astype(int)
+        blueness = np.clip(B - R, 0, 255).astype(np.uint8)
+        color_mask = (blueness > self.params['color_thresh']).astype(np.uint8)
 
-        dist_transform = cv2.distanceTransform(opening, cv2.DIST_L2, 5)
-        _, sure_fg = cv2.threshold(dist_transform, dist_thresh_ratio * dist_transform.max(), 255, 0)
-        sure_fg = sure_fg.astype(np.uint8)
+        mk = self.params['morph_ksize']
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (mk, mk))
+        color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_OPEN, kernel)
+        mck = self.params['morph_close_ksize']
+        close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (mck, mck))
+        color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_CLOSE, close_kernel)
 
-        unknown = cv2.subtract(sure_bg, sure_fg)
+        # ---- Ellipse fit ----
+        contours, _ = cv2.findContours(color_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        contours = [c for c in contours if len(c) >= 5]
 
-        num_labels, markers = cv2.connectedComponents(sure_fg)
-        markers = markers + 1
-        markers[unknown == 255] = 0
+        ellipse_mask = np.zeros(color_mask.shape, np.uint8)
+        ellipse_fit = None
+        if contours:
+            biggest = max(contours, key=cv2.contourArea)
+            hull = cv2.convexHull(biggest)
+            ellipse_fit = cv2.fitEllipse(hull if len(hull) >= 5 else biggest)
+            cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
 
-        labels = cv2.watershed(img_uint8, markers)
+        # ---- Canny edges (masked to colour region) ----
+        gray = cv2.cvtColor(blurred, cv2.COLOR_BGR2GRAY)
+        canny_edges = cv2.Canny(gray, self.params['canny_low'], self.params['canny_high'])
 
-        self.num_segments = num_labels - 1
-        return labels
+        dilate_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (mk * 2 + 1, mk * 2 + 1))
+        dilated = cv2.dilate(color_mask * 255, dilate_kernel, iterations=self.params['dilate_iter'])
+        masked_edges = cv2.bitwise_and(canny_edges, dilated)
+
+        eck = self.params['edge_close_ksize']
+        edge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (eck, eck))
+        masked_edges = cv2.morphologyEx(masked_edges, cv2.MORPH_CLOSE, edge_kernel, iterations=2)
+        masked_edges = cv2.dilate(masked_edges, kernel, iterations=1)
+
+        # ---- Canny contour fill ----
+        canny_contours, _ = cv2.findContours(masked_edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        canny_mask = np.zeros(gray.shape, dtype=np.uint8)
+        if canny_contours:
+            biggest_canny = max(canny_contours, key=cv2.contourArea)
+            cv2.drawContours(canny_mask, [biggest_canny], -1, 255, cv2.FILLED)
+
+        # ---- Combine ----
+        w = self.params['ellipse_weight']
+        if w > 0 and ellipse_fit is not None:
+            inner_ellipse = np.zeros_like(ellipse_mask)
+            shrunk = (ellipse_fit[0], (ellipse_fit[1][0] * (1 - w), ellipse_fit[1][1] * (1 - w)), ellipse_fit[2])
+            cv2.ellipse(inner_ellipse, shrunk, 255, -1)
+            final_mask = cv2.bitwise_or(canny_mask, inner_ellipse)
+            final_mask = cv2.bitwise_and(final_mask, ellipse_mask)
+        else:
+            final_mask = cv2.bitwise_or(canny_mask, ellipse_mask)
+
+        # Store intermediates
+        self.blurred = blurred
+        self.color_mask = color_mask * 255
+        self.ellipse_mask = ellipse_mask
+        self.canny_edges = canny_edges
+        self.masked_edges = masked_edges
+        self.canny_mask = canny_mask
+        self.ellipse_fit = ellipse_fit
+
+        return final_mask
 
 
 # Registry for easy looping
 SEGMENTERS = {
-    'kmeans': KMeansSegmenter,
-    'region_growing': RegionGrowingSegmenter,
-    'connected_components': ConnectedComponentsSegmenter,
-    'watershed': WatershedSegmenter,
+    'br_ellipse': BREllipseSegmenter,
+    'hybrid': HybridSegmenter,
 }

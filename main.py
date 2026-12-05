@@ -1,79 +1,75 @@
 import segmentation.segmentation as seg
+from segmentation.segmentation import SEGMENTERS
+from segmentation.perspective import warp_ellipse_to_disk
 import matplotlib.pyplot as plt
 import numpy as np
-import cv2
-
-from segmentation.utils import color_ellipse_mask
-from segmentation.filters import FILTERS
-
-
-# def darken_background(img, mask):
-#     overlay = img[:, :, ::-1].copy()  # BGR -> RGB
-#     overlay[mask == 0] *= 0.3
-#     return overlay
 
 
 def main():
-    img, gray_img = seg.load_image("Dataset_25/Easy/images/000009.png")
-    print(img.shape)
-
-    # Blurr the image first
+    img, gray_img = seg.load_image("Dataset_25/Hard/images/000003.png")
     img_u8 = (img * 255).astype(np.uint8)
-    blurred_img = FILTERS["gaussian"](ksize=5, sigma=1.0).apply(img_u8)
 
-    # Extract the B and R values then formulate B - R
-    B = blurred_img[:, :, 0].astype(int)
-    R = blurred_img[:, :, 2].astype(int)
-    blueness = np.clip(B - R, 0, 255).astype(np.uint8)
+    # ========== Method 1: B-R + Ellipse Fit ==========
+    br = SEGMENTERS['br_ellipse'](blur_ksize=5, blur_sigma=1.0, color_thresh=22)
+    mask_br = br.segment(img)
 
-    # Get the approximate mask
-    mask = (blueness > 22).astype(np.uint8)
+    # ========== Method 2: Hybrid (Ellipse + Canny) ==========
+    hybrid = SEGMENTERS['hybrid'](
+        blur_ksize=5, blur_sigma=1.0, color_thresh=22,
+        canny_low=50, canny_high=100,
+        dilate_iter=10, morph_ksize=5, edge_close_ksize=15,
+    )
+    mask_hybrid = hybrid.segment(img)
 
-    # Clean the mask by removing the specs of white in background.
-    mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN,
-                            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5)))
-    mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
-                            cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31)))
+    # ========== Perspective Warp ==========
+    warped_br = None
+    if br.ellipse_fit is not None:
+        warped_br = warp_ellipse_to_disk(img_u8, br.ellipse_fit, output_size=256)
 
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+    warped_hybrid = None
+    if hybrid.ellipse_fit is not None:
+        warped_hybrid = warp_ellipse_to_disk(img_u8, hybrid.ellipse_fit, output_size=256)
 
-    # Keep the biggest blob and fit an ellipse around it
-    contours = [c for c in contours if len(c) >= 5] # fitEllipse when more than 5 points
-    best = None
+    # ========== Display ==========
+    fig, axes = plt.subplots(2, 3, figsize=(15, 10))
+    fig.suptitle("Segmentation + Perspective Warp", fontsize=16, fontweight='bold')
 
-    if contours:
-        biggest = max(contours, key=cv2.contourArea) # max by area
-        hull = cv2.convexHull(biggest)
-        best = cv2.fitEllipse(hull if len(hull) >= 5 else biggest)
+    # Row 1: B-R + Ellipse
+    axes[0, 0].imshow(img_u8[:, :, ::-1])
+    axes[0, 0].set_title("Original")
 
-    # Final mask generation
-    final = np.zeros(mask.shape, np.uint8)
-    if best is not None:
-        cv2.ellipse(final, best, 1, -1)
+    axes[0, 1].imshow(mask_br, cmap="gray")
+    axes[0, 1].set_title("B-R Ellipse Mask")
 
-    vis = img_u8[:, :, ::-1].copy()
-    cv2.drawContours(vis, contours, -1, (255, 0, 0), 2)
-    if best is not None:
-        cv2.ellipse(vis, best, (0, 255, 0), 4)
+    if warped_br is not None:
+        axes[0, 2].imshow(warped_br[:, :, ::-1])
+        axes[0, 2].set_title("Warped (256×256)")
+    else:
+        axes[0, 2].text(0.5, 0.5, "No ellipse", ha='center', va='center')
 
-    fig, axes = plt.subplots(1, 2, figsize=(14, 5))
-    axes[0].imshow(vis);   axes[0].set_title(f"{len(contours)} blobs (red), chosen (green)")
-    axes[1].imshow(final, cmap="gray"); axes[1].set_title("Final mask")
-    for ax in axes:
+    # Row 2: Hybrid
+    axes[1, 0].imshow(img_u8[:, :, ::-1])
+    axes[1, 0].set_title("Original")
+
+    axes[1, 1].imshow(mask_hybrid, cmap="gray")
+    axes[1, 1].set_title("Hybrid Mask")
+
+    if warped_hybrid is not None:
+        axes[1, 2].imshow(warped_hybrid[:, :, ::-1])
+        axes[1, 2].set_title("Warped (256×256)")
+    else:
+        axes[1, 2].text(0.5, 0.5, "No ellipse", ha='center', va='center')
+
+    for ax in axes.flat:
         ax.axis("off")
+
+    axes[0, 0].annotate("B-R + Ellipse", xy=(-0.15, 0.5), xycoords='axes fraction',
+                         ha='right', va='center', fontsize=13, fontweight='bold', rotation=90)
+    axes[1, 0].annotate("Hybrid", xy=(-0.15, 0.5), xycoords='axes fraction',
+                         ha='right', va='center', fontsize=13, fontweight='bold', rotation=90)
+
     plt.tight_layout()
     plt.show()
-    
-    # # Method A: colour (HSV) + ellipse fit
-    # mask = color_ellipse_mask(img)
-
-    # fig, axes = plt.subplots(1, 3, figsize=(16, 5))
-    # panels = [(img[:, :, ::-1], "Original"), (mask, "HSV ellipse mask"),
-    #           (darken_background(img, mask), "Mask on image")]
-    # for ax, (im, title) in zip(axes, panels):
-    #     ax.imshow(im, cmap="gray")
-    #     ax.set_title(title)
-    #     ax.axis("off")
 
 
 if __name__ == "__main__":
