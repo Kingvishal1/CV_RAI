@@ -57,11 +57,14 @@ def ransac_fit_ellipse(contour, n_iter=200, inlier_thresh=5.0, min_samples=6):
     if n < min_samples:
         return None
 
+    # Fixed seed for reproducible results (seeded per-call from contour size)
+    rng = np.random.RandomState(seed=n % (2**31))
+
     best_ellipse = None
     best_inlier_count = 0
 
     for _ in range(n_iter):
-        idx = np.random.choice(n, min_samples, replace=False)
+        idx = rng.choice(n, min_samples, replace=False)
         sample = pts[idx]
         try:
             ell = cv2.fitEllipse(sample)
@@ -90,7 +93,13 @@ def ransac_fit_ellipse(contour, n_iter=200, inlier_thresh=5.0, min_samples=6):
             except cv2.error:
                 pass
 
-    return best_ellipse
+    # Compute inlier ratio for the final ellipse
+    inlier_ratio = 0.0
+    if best_ellipse is not None:
+        dists = _ellipse_distance(pts, best_ellipse)
+        inlier_ratio = float(np.sum(dists < inlier_thresh)) / n
+
+    return best_ellipse, inlier_ratio
 
 
 class Segmenter(ABC):
@@ -136,12 +145,16 @@ class BREllipseSegmenter(Segmenter):
 
     def __init__(self, blur_ksize=5, blur_sigma=1.0,
                  color_thresh=22, morph_open_ksize=5, morph_close_ksize=31,
-                 ransac_iter=200, ransac_thresh=5.0):
+                 min_area_ratio=0.005, max_aspect_ratio=2.5,
+                 refine_mask=False,
+                 use_ransac=False, ransac_iter=200, ransac_thresh=5.0):
         super().__init__(
             blur_ksize=blur_ksize, blur_sigma=blur_sigma,
             color_thresh=color_thresh,
             morph_open_ksize=morph_open_ksize, morph_close_ksize=morph_close_ksize,
-            ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
+            min_area_ratio=min_area_ratio, max_aspect_ratio=max_aspect_ratio,
+            refine_mask=refine_mask,
+            use_ransac=use_ransac, ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
         )
 
     def segment(self, image):
@@ -149,6 +162,9 @@ class BREllipseSegmenter(Segmenter):
             img_uint8 = (image * 255).astype(np.uint8)
         else:
             img_uint8 = image.copy()
+
+        h, w = img_uint8.shape[:2]
+        img_area = h * w
 
         # Step 1: Gaussian blur
         bk = self.params['blur_ksize']
@@ -169,21 +185,39 @@ class BREllipseSegmenter(Segmenter):
         color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_CLOSE,
                                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
 
-        # Step 4: RANSAC ellipse fit
+        # Step 4: Contour filtering + ellipse fit
         contours, _ = cv2.findContours(color_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        contours = [c for c in contours if len(c) >= 5]
+        min_area = self.params['min_area_ratio'] * img_area
+        max_ar = self.params['max_aspect_ratio']
+        contours = [c for c in contours if len(c) >= 5 and cv2.contourArea(c) >= min_area]
 
         ellipse_mask = np.zeros(color_mask.shape, np.uint8)
         ellipse_fit = None
         if contours:
             biggest = max(contours, key=cv2.contourArea)
-            ellipse_fit = ransac_fit_ellipse(
-                biggest,
-                n_iter=self.params['ransac_iter'],
-                inlier_thresh=self.params['ransac_thresh'],
-            )
+            if self.params['use_ransac']:
+                ellipse_fit, self._ransac_inlier_ratio = ransac_fit_ellipse(
+                    biggest,
+                    n_iter=self.params['ransac_iter'],
+                    inlier_thresh=self.params['ransac_thresh'],
+                )
+            else:
+                hull = cv2.convexHull(biggest)
+                ellipse_fit = cv2.fitEllipse(hull if len(hull) >= 5 else biggest)
+
             if ellipse_fit is not None:
-                cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+                axes = ellipse_fit[1]
+                ar = max(axes) / max(min(axes), 1)
+                if ar <= max_ar:
+                    cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+                else:
+                    ellipse_fit = None
+
+        # Step 5: Optionally refine — intersect ellipse with colour mask
+        if self.params['refine_mask'] and ellipse_fit is not None:
+            final_mask = cv2.bitwise_and(ellipse_mask, color_mask * 255)
+        else:
+            final_mask = ellipse_mask
 
         # Store intermediates
         self.blurred = blurred
@@ -193,7 +227,7 @@ class BREllipseSegmenter(Segmenter):
         self.ellipse_fit = ellipse_fit
         self.contours = contours
 
-        return ellipse_mask
+        return final_mask
 
 
 class HybridSegmenter(Segmenter):
@@ -213,7 +247,8 @@ class HybridSegmenter(Segmenter):
                  color_thresh=22, canny_low=50, canny_high=100,
                  dilate_iter=10, morph_ksize=5, edge_close_ksize=15,
                  morph_close_ksize=31, ellipse_weight=0.0,
-                 ransac_iter=200, ransac_thresh=5.0):
+                 min_area_ratio=0.005, max_aspect_ratio=2.5,
+                 use_ransac=False, ransac_iter=200, ransac_thresh=5.0):
         super().__init__(
             blur_ksize=blur_ksize, blur_sigma=blur_sigma,
             color_thresh=color_thresh,
@@ -222,7 +257,8 @@ class HybridSegmenter(Segmenter):
             edge_close_ksize=edge_close_ksize,
             morph_close_ksize=morph_close_ksize,
             ellipse_weight=ellipse_weight,
-            ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
+            min_area_ratio=min_area_ratio, max_aspect_ratio=max_aspect_ratio,
+            use_ransac=use_ransac, ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
         )
 
     def segment(self, image):
@@ -230,6 +266,9 @@ class HybridSegmenter(Segmenter):
             img_uint8 = (image * 255).astype(np.uint8)
         else:
             img_uint8 = image.copy()
+
+        h, w = img_uint8.shape[:2]
+        img_area = h * w
 
         bk = self.params['blur_ksize']
         bs = self.params['blur_sigma']
@@ -248,21 +287,33 @@ class HybridSegmenter(Segmenter):
         close_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (mck, mck))
         color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_CLOSE, close_kernel)
 
-        # ---- RANSAC ellipse fit ----
+        # ---- Contour filtering + ellipse fit ----
         contours, _ = cv2.findContours(color_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        contours = [c for c in contours if len(c) >= 5]
+        min_area = self.params['min_area_ratio'] * img_area
+        max_ar = self.params['max_aspect_ratio']
+        contours = [c for c in contours if len(c) >= 5 and cv2.contourArea(c) >= min_area]
 
         ellipse_mask = np.zeros(color_mask.shape, np.uint8)
         ellipse_fit = None
         if contours:
             biggest = max(contours, key=cv2.contourArea)
-            ellipse_fit = ransac_fit_ellipse(
-                biggest,
-                n_iter=self.params['ransac_iter'],
-                inlier_thresh=self.params['ransac_thresh'],
-            )
+            if self.params['use_ransac']:
+                ellipse_fit, self._ransac_inlier_ratio = ransac_fit_ellipse(
+                    biggest,
+                    n_iter=self.params['ransac_iter'],
+                    inlier_thresh=self.params['ransac_thresh'],
+                )
+            else:
+                hull = cv2.convexHull(biggest)
+                ellipse_fit = cv2.fitEllipse(hull if len(hull) >= 5 else biggest)
+
             if ellipse_fit is not None:
-                cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+                axes = ellipse_fit[1]
+                ar = max(axes) / max(min(axes), 1)
+                if ar <= max_ar:
+                    cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+                else:
+                    ellipse_fit = None
 
         # ---- Canny edges (masked to colour region) ----
         gray = cv2.cvtColor(blurred, cv2.COLOR_BGR2GRAY)
@@ -398,14 +449,16 @@ class HSVEllipseSegmenter(Segmenter):
     def __init__(self, blur_ksize=5, blur_sigma=1.0,
                  h_low=50, h_high=140, s_low=50, s_high=255, v_low=0, v_high=255,
                  morph_open_ksize=5, morph_close_ksize=31,
-                 ransac_iter=200, ransac_thresh=5.0):
+                 min_area_ratio=0.005, max_aspect_ratio=2.5,
+                 use_ransac=False, ransac_iter=200, ransac_thresh=5.0):
         super().__init__(
             blur_ksize=blur_ksize, blur_sigma=blur_sigma,
             h_low=h_low, h_high=h_high,
             s_low=s_low, s_high=s_high,
             v_low=v_low, v_high=v_high,
             morph_open_ksize=morph_open_ksize, morph_close_ksize=morph_close_ksize,
-            ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
+            min_area_ratio=min_area_ratio, max_aspect_ratio=max_aspect_ratio,
+            use_ransac=use_ransac, ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
         )
 
     def segment(self, image):
@@ -413,6 +466,9 @@ class HSVEllipseSegmenter(Segmenter):
             img_uint8 = (image * 255).astype(np.uint8)
         else:
             img_uint8 = image.copy()
+
+        h, w = img_uint8.shape[:2]
+        img_area = h * w
 
         # Step 1: Gaussian blur
         bk = self.params['blur_ksize']
@@ -433,21 +489,33 @@ class HSVEllipseSegmenter(Segmenter):
         color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_CLOSE,
                                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
 
-        # Step 4: RANSAC ellipse fit
+        # Step 4: Contour filtering + ellipse fit
         contours, _ = cv2.findContours(color_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
-        contours = [c for c in contours if len(c) >= 5]
+        min_area = self.params['min_area_ratio'] * img_area
+        max_ar = self.params['max_aspect_ratio']
+        contours = [c for c in contours if len(c) >= 5 and cv2.contourArea(c) >= min_area]
 
         ellipse_mask = np.zeros(color_mask.shape, np.uint8)
         ellipse_fit = None
         if contours:
             biggest = max(contours, key=cv2.contourArea)
-            ellipse_fit = ransac_fit_ellipse(
-                biggest,
-                n_iter=self.params['ransac_iter'],
-                inlier_thresh=self.params['ransac_thresh'],
-            )
+            if self.params['use_ransac']:
+                ellipse_fit, self._ransac_inlier_ratio = ransac_fit_ellipse(
+                    biggest,
+                    n_iter=self.params['ransac_iter'],
+                    inlier_thresh=self.params['ransac_thresh'],
+                )
+            else:
+                hull = cv2.convexHull(biggest)
+                ellipse_fit = cv2.fitEllipse(hull if len(hull) >= 5 else biggest)
+
             if ellipse_fit is not None:
-                cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+                axes = ellipse_fit[1]
+                ar = max(axes) / max(min(axes), 1)
+                if ar <= max_ar:
+                    cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+                else:
+                    ellipse_fit = None
 
         # Store intermediates
         self.blurred = blurred
@@ -459,10 +527,553 @@ class HSVEllipseSegmenter(Segmenter):
         return ellipse_mask
 
 
+class BRHSVEllipseSegmenter(Segmenter):
+    """
+    Combined B-R + HSV colour thresholding with ellipse fit.
+
+    Intersects B-R and HSV masks to get tighter colour selection:
+    B-R provides robust blueness detection, HSV adds hue/saturation selectivity.
+    The intersection reduces false positives while preserving true positives.
+    """
+
+    def __init__(self, blur_ksize=5, blur_sigma=1.0,
+                 color_thresh=22,
+                 h_low=85, h_high=130, s_low=40, s_high=255, v_low=0, v_high=255,
+                 morph_open_ksize=5, morph_close_ksize=21,
+                 min_area_ratio=0.005, max_aspect_ratio=2.5,
+                 ellipse_shrink=0.0,
+                 use_ransac=False, ransac_iter=200, ransac_thresh=5.0):
+        super().__init__(
+            blur_ksize=blur_ksize, blur_sigma=blur_sigma,
+            color_thresh=color_thresh,
+            h_low=h_low, h_high=h_high,
+            s_low=s_low, s_high=s_high,
+            v_low=v_low, v_high=v_high,
+            morph_open_ksize=morph_open_ksize, morph_close_ksize=morph_close_ksize,
+            min_area_ratio=min_area_ratio, max_aspect_ratio=max_aspect_ratio,
+            ellipse_shrink=ellipse_shrink,
+            use_ransac=use_ransac, ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
+        )
+
+    def segment(self, image):
+        if image.dtype != np.uint8:
+            img_uint8 = (image * 255).astype(np.uint8)
+        else:
+            img_uint8 = image.copy()
+
+        h, w = img_uint8.shape[:2]
+        img_area = h * w
+
+        # Step 1: Gaussian blur
+        bk = self.params['blur_ksize']
+        bs = self.params['blur_sigma']
+        blurred = cv2.GaussianBlur(img_uint8, (bk, bk), bs)
+
+        # Step 2a: B-R colour mask
+        B = blurred[:, :, 0].astype(int)
+        R = blurred[:, :, 2].astype(int)
+        blueness = np.clip(B - R, 0, 255).astype(np.uint8)
+        br_mask = (blueness > self.params['color_thresh']).astype(np.uint8)
+
+        # Step 2b: HSV colour mask
+        hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+        lower = np.array([self.params['h_low'], self.params['s_low'], self.params['v_low']], dtype=np.uint8)
+        upper = np.array([self.params['h_high'], self.params['s_high'], self.params['v_high']], dtype=np.uint8)
+        hsv_mask = (cv2.inRange(hsv, lower, upper) > 0).astype(np.uint8)
+
+        # Step 2c: Intersect both masks
+        color_mask = cv2.bitwise_and(br_mask, hsv_mask)
+
+        # Step 3: Morph cleanup
+        ok = self.params['morph_open_ksize']
+        ck = self.params['morph_close_ksize']
+        color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_OPEN,
+                                       cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ok, ok)))
+        color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_CLOSE,
+                                       cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
+
+        # Step 4: Contour filtering + ellipse fit
+        contours, _ = cv2.findContours(color_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        min_area = self.params['min_area_ratio'] * img_area
+        max_ar = self.params['max_aspect_ratio']
+        contours = [c for c in contours if len(c) >= 5 and cv2.contourArea(c) >= min_area]
+
+        ellipse_mask = np.zeros(color_mask.shape, np.uint8)
+        ellipse_fit = None
+        if contours:
+            biggest = max(contours, key=cv2.contourArea)
+            if self.params['use_ransac']:
+                ellipse_fit, self._ransac_inlier_ratio = ransac_fit_ellipse(
+                    biggest,
+                    n_iter=self.params['ransac_iter'],
+                    inlier_thresh=self.params['ransac_thresh'],
+                )
+            else:
+                hull = cv2.convexHull(biggest)
+                ellipse_fit = cv2.fitEllipse(hull if len(hull) >= 5 else biggest)
+
+            if ellipse_fit is not None:
+                axes = ellipse_fit[1]
+                ar = max(axes) / max(min(axes), 1)
+                if ar <= max_ar:
+                    # Optionally shrink ellipse to trim boundary overshoot
+                    shrink = self.params['ellipse_shrink']
+                    if shrink > 0:
+                        ellipse_fit = (
+                            ellipse_fit[0],
+                            (axes[0] * (1 - shrink), axes[1] * (1 - shrink)),
+                            ellipse_fit[2],
+                        )
+                    cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+                else:
+                    ellipse_fit = None
+
+        # Store intermediates
+        self.blurred = blurred
+        self.blueness = blueness
+        self.br_mask = br_mask * 255
+        self.hsv_mask = hsv_mask * 255
+        self.color_mask = color_mask * 255
+        self.ellipse_mask = ellipse_mask
+        self.ellipse_fit = ellipse_fit
+        self.contours = contours
+
+        return ellipse_mask
+
+
+class TwoPassEllipseSegmenter(Segmenter):
+    """
+    Two-pass B-R segmentation with ellipse fit.
+
+    Pass 1 (locate): Strict B-R threshold → morph → contour → ellipse fit.
+        Finds where the globe is reliably.
+    Pass 2 (fill): Loose B-R threshold, but only inside the fitted ellipse.
+        Recaptures globe pixels missed by the strict threshold
+        (continents, reflections, dark patches) without adding background FP.
+
+    Final mask = loose colour mask ∩ ellipse mask.
+    """
+
+    def __init__(self, blur_ksize=5, blur_sigma=2.0,
+                 color_thresh=22, loose_thresh=5,
+                 morph_open_ksize=5, morph_close_ksize=31,
+                 min_area_ratio=0.005, max_aspect_ratio=2.5,
+                 use_ransac=False, ransac_iter=200, ransac_thresh=5.0):
+        super().__init__(
+            blur_ksize=blur_ksize, blur_sigma=blur_sigma,
+            color_thresh=color_thresh, loose_thresh=loose_thresh,
+            morph_open_ksize=morph_open_ksize, morph_close_ksize=morph_close_ksize,
+            min_area_ratio=min_area_ratio, max_aspect_ratio=max_aspect_ratio,
+            use_ransac=use_ransac, ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
+        )
+
+    def segment(self, image):
+        if image.dtype != np.uint8:
+            img_uint8 = (image * 255).astype(np.uint8)
+        else:
+            img_uint8 = image.copy()
+
+        h, w = img_uint8.shape[:2]
+        img_area = h * w
+
+        # Gaussian blur
+        bk = self.params['blur_ksize']
+        bs = self.params['blur_sigma']
+        blurred = cv2.GaussianBlur(img_uint8, (bk, bk), bs)
+
+        # B-R blueness map
+        B = blurred[:, :, 0].astype(int)
+        R = blurred[:, :, 2].astype(int)
+        blueness = np.clip(B - R, 0, 255).astype(np.uint8)
+
+        # --- Pass 1: strict threshold to locate globe ---
+        strict_mask = (blueness > self.params['color_thresh']).astype(np.uint8)
+        ok = self.params['morph_open_ksize']
+        ck = self.params['morph_close_ksize']
+        strict_mask = cv2.morphologyEx(strict_mask, cv2.MORPH_OPEN,
+                                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ok, ok)))
+        strict_mask = cv2.morphologyEx(strict_mask, cv2.MORPH_CLOSE,
+                                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
+
+        # Ellipse fit
+        contours, _ = cv2.findContours(strict_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        min_area = self.params['min_area_ratio'] * img_area
+        max_ar = self.params['max_aspect_ratio']
+        contours = [c for c in contours if len(c) >= 5 and cv2.contourArea(c) >= min_area]
+
+        ellipse_mask = np.zeros(strict_mask.shape, np.uint8)
+        ellipse_fit = None
+        if contours:
+            biggest = max(contours, key=cv2.contourArea)
+            if self.params['use_ransac']:
+                ellipse_fit, self._ransac_inlier_ratio = ransac_fit_ellipse(
+                    biggest,
+                    n_iter=self.params['ransac_iter'],
+                    inlier_thresh=self.params['ransac_thresh'],
+                )
+            else:
+                hull = cv2.convexHull(biggest)
+                ellipse_fit = cv2.fitEllipse(hull if len(hull) >= 5 else biggest)
+
+            if ellipse_fit is not None:
+                axes = ellipse_fit[1]
+                ar = max(axes) / max(min(axes), 1)
+                if ar <= max_ar:
+                    cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+                else:
+                    ellipse_fit = None
+
+        # --- Pass 2: loose threshold inside ellipse ---
+        if ellipse_fit is not None:
+            loose_mask = (blueness > self.params['loose_thresh']).astype(np.uint8) * 255
+            final_mask = cv2.bitwise_and(ellipse_mask, loose_mask)
+        else:
+            final_mask = ellipse_mask
+
+        # Store intermediates
+        self.blurred = blurred
+        self.blueness = blueness
+        self.strict_mask = strict_mask * 255
+        self.ellipse_mask = ellipse_mask
+        self.ellipse_fit = ellipse_fit
+        self.contours = contours
+
+        return final_mask
+
+
+class TwoPassHSVEllipseSegmenter(Segmenter):
+    """
+    Two-pass HSV segmentation with ellipse fit.
+
+    Pass 1 (locate): HSV threshold → morph → contour → ellipse fit.
+    Pass 2 (fill): Looser HSV threshold, but only inside the fitted ellipse.
+
+    More general than B-R — works for any coloured AO by changing hue range.
+    Sweeps s_low as the threshold parameter.
+    """
+
+    def __init__(self, blur_ksize=5, blur_sigma=2.0,
+                 h_low=85, h_high=135, s_low=40, s_high=255, v_low=0, v_high=255,
+                 loose_s_low=10,
+                 morph_open_ksize=5, morph_close_ksize=31,
+                 min_area_ratio=0.005, max_aspect_ratio=2.5,
+                 use_ransac=False, ransac_iter=200, ransac_thresh=5.0):
+        super().__init__(
+            blur_ksize=blur_ksize, blur_sigma=blur_sigma,
+            h_low=h_low, h_high=h_high,
+            s_low=s_low, s_high=s_high,
+            v_low=v_low, v_high=v_high,
+            loose_s_low=loose_s_low,
+            morph_open_ksize=morph_open_ksize, morph_close_ksize=morph_close_ksize,
+            min_area_ratio=min_area_ratio, max_aspect_ratio=max_aspect_ratio,
+            use_ransac=use_ransac, ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
+        )
+
+    def segment(self, image):
+        if image.dtype != np.uint8:
+            img_uint8 = (image * 255).astype(np.uint8)
+        else:
+            img_uint8 = image.copy()
+
+        h, w = img_uint8.shape[:2]
+        img_area = h * w
+
+        # Gaussian blur
+        bk = self.params['blur_ksize']
+        bs = self.params['blur_sigma']
+        blurred = cv2.GaussianBlur(img_uint8, (bk, bk), bs)
+
+        # HSV conversion
+        hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+
+        # --- Pass 1: strict HSV threshold to locate globe ---
+        strict_lower = np.array([self.params['h_low'], self.params['s_low'], self.params['v_low']], dtype=np.uint8)
+        strict_upper = np.array([self.params['h_high'], self.params['s_high'], self.params['v_high']], dtype=np.uint8)
+        strict_mask = (cv2.inRange(hsv, strict_lower, strict_upper) > 0).astype(np.uint8)
+
+        ok = self.params['morph_open_ksize']
+        ck = self.params['morph_close_ksize']
+        strict_mask = cv2.morphologyEx(strict_mask, cv2.MORPH_OPEN,
+                                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ok, ok)))
+        strict_mask = cv2.morphologyEx(strict_mask, cv2.MORPH_CLOSE,
+                                        cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
+
+        # Ellipse fit
+        contours, _ = cv2.findContours(strict_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        min_area = self.params['min_area_ratio'] * img_area
+        max_ar = self.params['max_aspect_ratio']
+        contours = [c for c in contours if len(c) >= 5 and cv2.contourArea(c) >= min_area]
+
+        ellipse_mask = np.zeros(strict_mask.shape, np.uint8)
+        ellipse_fit = None
+        if contours:
+            biggest = max(contours, key=cv2.contourArea)
+            if self.params['use_ransac']:
+                ellipse_fit, self._ransac_inlier_ratio = ransac_fit_ellipse(
+                    biggest,
+                    n_iter=self.params['ransac_iter'],
+                    inlier_thresh=self.params['ransac_thresh'],
+                )
+            else:
+                hull = cv2.convexHull(biggest)
+                ellipse_fit = cv2.fitEllipse(hull if len(hull) >= 5 else biggest)
+
+            if ellipse_fit is not None:
+                axes = ellipse_fit[1]
+                ar = max(axes) / max(min(axes), 1)
+                if ar <= max_ar:
+                    cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+                else:
+                    ellipse_fit = None
+
+        # --- Pass 2: loose HSV threshold inside ellipse ---
+        if ellipse_fit is not None:
+            loose_lower = np.array([self.params['h_low'], self.params['loose_s_low'], self.params['v_low']], dtype=np.uint8)
+            loose_upper = strict_upper  # same H and V upper bounds
+            loose_mask = cv2.inRange(hsv, loose_lower, loose_upper)
+            final_mask = cv2.bitwise_and(ellipse_mask, loose_mask)
+        else:
+            final_mask = ellipse_mask
+
+        # Store intermediates
+        self.blurred = blurred
+        self.strict_mask = strict_mask * 255
+        self.ellipse_mask = ellipse_mask
+        self.ellipse_fit = ellipse_fit
+        self.contours = contours
+
+        return final_mask
+
+
+class OtsuBREllipseSegmenter(Segmenter):
+    """
+    Otsu's method on B-R channel for automatic per-image thresholding + ellipse fit.
+
+    Instead of a global threshold, uses Otsu to find the optimal B-R threshold
+    per image. The 'color_thresh' param acts as a minimum floor (Otsu result
+    must be >= floor to accept).
+    """
+
+    def __init__(self, blur_ksize=5, blur_sigma=2.0,
+                 min_thresh=0, morph_open_ksize=5, morph_close_ksize=31,
+                 min_area_ratio=0.005, max_aspect_ratio=2.5,
+                 use_ransac=False, ransac_iter=200, ransac_thresh=5.0):
+        super().__init__(
+            blur_ksize=blur_ksize, blur_sigma=blur_sigma,
+            min_thresh=min_thresh,
+            morph_open_ksize=morph_open_ksize, morph_close_ksize=morph_close_ksize,
+            min_area_ratio=min_area_ratio, max_aspect_ratio=max_aspect_ratio,
+            use_ransac=use_ransac, ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
+        )
+
+    def segment(self, image):
+        if image.dtype != np.uint8:
+            img_uint8 = (image * 255).astype(np.uint8)
+        else:
+            img_uint8 = image.copy()
+
+        h, w = img_uint8.shape[:2]
+        img_area = h * w
+
+        # Step 1: Gaussian blur
+        bk = self.params['blur_ksize']
+        bs = self.params['blur_sigma']
+        blurred = cv2.GaussianBlur(img_uint8, (bk, bk), bs)
+
+        # Step 2: B-R blueness map
+        B = blurred[:, :, 0].astype(int)
+        R = blurred[:, :, 2].astype(int)
+        blueness = np.clip(B - R, 0, 255).astype(np.uint8)
+
+        # Step 3: Otsu threshold on the blueness image
+        otsu_val, color_mask = cv2.threshold(blueness, 0, 1, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+
+        # Apply minimum floor
+        if otsu_val < self.params['min_thresh']:
+            color_mask = (blueness > self.params['min_thresh']).astype(np.uint8)
+
+        # Step 4: Morph cleanup
+        ok = self.params['morph_open_ksize']
+        ck = self.params['morph_close_ksize']
+        color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_OPEN,
+                                       cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ok, ok)))
+        color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_CLOSE,
+                                       cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
+
+        # Step 5: Contour filtering + ellipse fit
+        contours, _ = cv2.findContours(color_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        min_area = self.params['min_area_ratio'] * img_area
+        max_ar = self.params['max_aspect_ratio']
+        contours = [c for c in contours if len(c) >= 5 and cv2.contourArea(c) >= min_area]
+
+        ellipse_mask = np.zeros(color_mask.shape, np.uint8)
+        ellipse_fit = None
+        if contours:
+            biggest = max(contours, key=cv2.contourArea)
+            if self.params['use_ransac']:
+                ellipse_fit, self._ransac_inlier_ratio = ransac_fit_ellipse(
+                    biggest,
+                    n_iter=self.params['ransac_iter'],
+                    inlier_thresh=self.params['ransac_thresh'],
+                )
+            if ellipse_fit is None:
+                hull = cv2.convexHull(biggest)
+                if len(hull) >= 5:
+                    ellipse_fit = cv2.fitEllipse(hull)
+
+            if ellipse_fit is not None:
+                axes = ellipse_fit[1]
+                ar = max(axes) / max(min(axes), 1)
+                if ar <= max_ar:
+                    cv2.ellipse(ellipse_mask, ellipse_fit, 1, -1)
+
+        self.ellipse_fit = ellipse_fit
+        self.contours = contours
+        return ellipse_mask
+
+
+class AdaptiveHSVSegmenter(Segmenter):
+    """
+    Adaptive HSV segmenter — picks the best s_low threshold per image
+    by running RANSAC at several thresholds and choosing the one with
+    the highest inlier ratio (best ellipse fit quality).
+
+    No global threshold needed — fully automatic per-image.
+    """
+
+    def __init__(self, blur_ksize=5, blur_sigma=2.0,
+                 h_low=80, h_high=130,
+                 s_candidates=None, s_high=255,
+                 v_low=20, v_high=240,
+                 morph_open_ksize=5, morph_close_ksize=31,
+                 min_area_ratio=0.005, max_aspect_ratio=2.5,
+                 ransac_iter=1500, ransac_thresh=3.0):
+        if s_candidates is None:
+            s_candidates = list(range(10, 50, 5))  # [10, 15, 20, 25, 30, 35, 40, 45]
+        super().__init__(
+            blur_ksize=blur_ksize, blur_sigma=blur_sigma,
+            h_low=h_low, h_high=h_high,
+            s_candidates=s_candidates, s_high=s_high,
+            v_low=v_low, v_high=v_high,
+            morph_open_ksize=morph_open_ksize, morph_close_ksize=morph_close_ksize,
+            min_area_ratio=min_area_ratio, max_aspect_ratio=max_aspect_ratio,
+            ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
+        )
+
+    def _eval_s_low(self, hsv, s_low, img_area):
+        """Evaluate a single s_low candidate. Returns (ellipse, inlier_ratio)."""
+        lower = np.array([self.params['h_low'], s_low, self.params['v_low']])
+        upper = np.array([self.params['h_high'], self.params['s_high'], self.params['v_high']])
+        mask = cv2.inRange(hsv, lower, upper)
+
+        ok = self.params['morph_open_ksize']
+        ck = self.params['morph_close_ksize']
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN,
+                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ok, ok)))
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE,
+                                cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
+
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        min_area = self.params['min_area_ratio'] * img_area
+        max_ar = self.params['max_aspect_ratio']
+        contours = [c for c in contours if len(c) >= 5 and cv2.contourArea(c) >= min_area]
+
+        if not contours:
+            return None, 0.0
+
+        biggest = max(contours, key=cv2.contourArea)
+        ellipse, inlier_ratio = ransac_fit_ellipse(
+            biggest,
+            n_iter=self.params['ransac_iter'],
+            inlier_thresh=self.params['ransac_thresh'],
+        )
+
+        if ellipse is None:
+            return None, 0.0
+
+        axes = ellipse[1]
+        ar = max(axes) / max(min(axes), 1)
+        if ar > max_ar:
+            return None, 0.0
+
+        return ellipse, inlier_ratio
+
+    def segment(self, image):
+        if image.dtype != np.uint8:
+            img_uint8 = (image * 255).astype(np.uint8)
+        else:
+            img_uint8 = image.copy()
+
+        h, w = img_uint8.shape[:2]
+        img_area = h * w
+
+        # Step 1: Gaussian blur
+        bk = self.params['blur_ksize']
+        bs = self.params['blur_sigma']
+        blurred = cv2.GaussianBlur(img_uint8, (bk, bk), bs)
+
+        # Step 2: Convert to HSV
+        hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+
+        # Step 3: Coarse-to-fine search over s_low candidates
+        candidates = self.params['s_candidates']
+        n = len(candidates)
+        cache = {}
+
+        # Coarse pass: evaluate every 3rd candidate
+        coarse_step = max(1, n // 4)
+        coarse_indices = list(range(0, n, coarse_step))
+        if (n - 1) not in coarse_indices:
+            coarse_indices.append(n - 1)
+
+        best_idx = coarse_indices[0]
+        best_ratio = -1.0
+        for idx in coarse_indices:
+            cache[idx] = self._eval_s_low(hsv, candidates[idx], img_area)
+            if cache[idx][1] > best_ratio:
+                best_ratio = cache[idx][1]
+                best_idx = idx
+
+        # Fine pass: evaluate neighbours around the coarse winner
+        fine_lo = max(0, best_idx - coarse_step)
+        fine_hi = min(n - 1, best_idx + coarse_step)
+        for idx in range(fine_lo, fine_hi + 1):
+            if idx not in cache:
+                cache[idx] = self._eval_s_low(hsv, candidates[idx], img_area)
+
+        # Pick overall best from all evaluated candidates
+        best_ellipse = None
+        best_inlier_ratio = -1.0
+        best_s_low = None
+
+        for idx, (ellipse, inlier_ratio) in cache.items():
+            if inlier_ratio > best_inlier_ratio:
+                best_inlier_ratio = inlier_ratio
+                best_ellipse = ellipse
+                best_s_low = candidates[idx]
+
+        # Fill the best ellipse
+        ellipse_mask = np.zeros((h, w), np.uint8)
+        if best_ellipse is not None:
+            cv2.ellipse(ellipse_mask, best_ellipse, 1, -1)
+
+        self.ellipse_fit = best_ellipse
+        self._ransac_inlier_ratio = best_inlier_ratio
+        self._chosen_s_low = best_s_low
+        self._n_evals = len(cache)
+
+        return ellipse_mask
+
+
 # Registry for easy looping
 SEGMENTERS = {
     'br_ellipse': BREllipseSegmenter,
     'hybrid': HybridSegmenter,
     'canny_color': CannyColorSegmenter,
     'hsv_ellipse': HSVEllipseSegmenter,
+    'br_hsv_ellipse': BRHSVEllipseSegmenter,
+    'two_pass': TwoPassEllipseSegmenter,
+    'two_pass_hsv': TwoPassHSVEllipseSegmenter,
+    'otsu_br': OtsuBREllipseSegmenter,
+    'adaptive_hsv': AdaptiveHSVSegmenter,
 }
