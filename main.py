@@ -52,11 +52,19 @@ HSV_FIXED_CONFIGS = {
         morph_close_ksize=15,
         use_ransac=True, ransac_iter=1500, ransac_thresh=3.0,
     ),
+    'sun_yellow': dict(
+        blur_ksize=5, blur_sigma=2.0,
+        h_low=10, h_high=35,
+        s_low=80, s_high=255,
+        v_low=100, v_high=255,
+        morph_close_ksize=31,
+        use_ransac=True, ransac_iter=1500, ransac_thresh=3.0,
+    ),
 }
 
 
 def main():
-    img, gray_img = seg.load_image("Dataset_25/Easy/images/000030.png")
+    img, gray_img = seg.load_image("frames/sun1_f1000.png")
     img_u8 = (img * 255).astype(np.uint8)
 
     # ========== Method 1: B-R + RANSAC Ellipse ==========
@@ -71,10 +79,19 @@ def main():
     print(f"B-R RANSAC: {t_br*1000:.1f} ms")
 
     # ========== Method 2: Adaptive HSV (auto threshold per image) ==========
+    # Use sun_yellow config for yellow/orange globes, blue config for blue globes
+    SUN_MODE = True  # Set False for blue globe
+    if SUN_MODE:
+        hsv_h_low, hsv_h_high = 10, 35
+        hsv_v_low, hsv_v_high = 100, 255
+    else:
+        hsv_h_low, hsv_h_high = 80, 130
+        hsv_v_low, hsv_v_high = 20, 240
+
     t0 = time.perf_counter()
     hsv = SEGMENTERS['adaptive_hsv'](
-        h_low=80, h_high=130,
-        v_low=20, v_high=240,
+        h_low=hsv_h_low, h_high=hsv_h_high,
+        v_low=hsv_v_low, v_high=hsv_v_high,
         morph_close_ksize=31,
         ransac_iter=1500, ransac_thresh=3.0,
         s_candidates=list(range(5, 50, 3)),  # fine search
@@ -89,9 +106,9 @@ def main():
     t0 = time.perf_counter()
     hsv_fast = SEGMENTERS['hsv_ellipse'](
         blur_ksize=5, blur_sigma=2.0,
-        h_low=80, h_high=130,
+        h_low=hsv_h_low, h_high=hsv_h_high,
         s_low=34, s_high=255,
-        v_low=20, v_high=240,
+        v_low=hsv_v_low, v_high=hsv_v_high,
         morph_close_ksize=31,
     )
     mask_hsv_fast = hsv_fast.segment(img)
@@ -123,9 +140,16 @@ def main():
     fig, axes = plt.subplots(3, 3, figsize=(15, 14))
     fig.suptitle("Segmentation + Perspective Warp", fontsize=16, fontweight='bold')
 
+    # Helper: overlay mask on image (green = detected, red tint = missed if GT exists)
+    def overlay(img, mask):
+        vis = img.copy()
+        m = (mask > 0)
+        vis[m] = (vis[m] * 0.5 + np.array([0, 128, 0], dtype=np.uint8) * 0.5).astype(np.uint8)
+        return vis
+
     # Row 1: B-R + RANSAC Ellipse
-    axes[0, 0].imshow(img_u8[:, :, ::-1])
-    axes[0, 0].set_title("Original")
+    axes[0, 0].imshow(overlay(img_u8, mask_br)[:, :, ::-1])
+    axes[0, 0].set_title("B-R RANSAC Overlay")
 
     axes[0, 1].imshow(mask_br, cmap="gray")
     axes[0, 1].set_title("B-R RANSAC Mask")
@@ -137,8 +161,8 @@ def main():
         axes[0, 2].text(0.5, 0.5, "No ellipse", ha='center', va='center')
 
     # Row 2: Adaptive HSV
-    axes[1, 0].imshow(img_u8[:, :, ::-1])
-    axes[1, 0].set_title("Original")
+    axes[1, 0].imshow(overlay(img_u8, mask_hsv)[:, :, ::-1])
+    axes[1, 0].set_title("Adaptive HSV Overlay")
 
     axes[1, 1].imshow(mask_hsv, cmap="gray")
     axes[1, 1].set_title(f"Adaptive HSV (s={hsv._chosen_s_low})")
@@ -150,8 +174,8 @@ def main():
         axes[1, 2].text(0.5, 0.5, "No ellipse", ha='center', va='center')
 
     # Row 3: Fixed HSV (no RANSAC)
-    axes[2, 0].imshow(img_u8[:, :, ::-1])
-    axes[2, 0].set_title("Original")
+    axes[2, 0].imshow(overlay(img_u8, mask_hsv_fast)[:, :, ::-1])
+    axes[2, 0].set_title("HSV fast Overlay")
 
     axes[2, 1].imshow(mask_hsv_fast, cmap="gray")
     axes[2, 1].set_title("HSV fixed s=34 (no RANSAC)")

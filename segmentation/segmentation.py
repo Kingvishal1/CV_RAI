@@ -1198,6 +1198,124 @@ class CannyAdaptiveHSVSegmenter(Segmenter):
         return final_mask
 
 
+class GMMSegmenter(Segmenter):
+    """
+    Gaussian Mixture Model segmenter in HSV colour space.
+
+    Pipeline:
+    1. Gaussian blur → convert to HSV
+    2. Fit a 2-component GMM (foreground/background) on pixel colours
+    3. Classify each pixel by most likely component
+    4. Pick the component whose mean hue is closest to blue (H≈100)
+    5. Morph cleanup → contour → ellipse fit
+    """
+
+    def __init__(self, blur_ksize=5, blur_sigma=2.0,
+                 n_components=2,
+                 morph_open_ksize=5, morph_close_ksize=31,
+                 min_area_ratio=0.005, max_aspect_ratio=2.5,
+                 use_ransac=False, ransac_iter=1500, ransac_thresh=3.0):
+        super().__init__(
+            blur_ksize=blur_ksize, blur_sigma=blur_sigma,
+            n_components=n_components,
+            morph_open_ksize=morph_open_ksize, morph_close_ksize=morph_close_ksize,
+            min_area_ratio=min_area_ratio, max_aspect_ratio=max_aspect_ratio,
+            use_ransac=use_ransac, ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
+        )
+
+    def segment(self, image):
+        from sklearn.mixture import GaussianMixture
+
+        if image.dtype != np.uint8:
+            img_uint8 = (image * 255).astype(np.uint8)
+        else:
+            img_uint8 = image.copy()
+
+        h, w = img_uint8.shape[:2]
+        img_area = h * w
+
+        # Step 1: Blur + HSV
+        bk = self.params['blur_ksize']
+        bs = self.params['blur_sigma']
+        blurred = cv2.GaussianBlur(img_uint8, (bk, bk), bs)
+        hsv = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+
+        # Step 2: Fit GMM on HSV pixels (subsample for speed, normalised to avoid overflow)
+        pixels = hsv.reshape(-1, 3).astype(np.float64) / 255.0
+        n_comp = self.params['n_components']
+
+        # Subsample to 10k pixels for fitting (full image can be 1M+ pixels)
+        rng = np.random.RandomState(42)
+        max_samples = 10000
+        if len(pixels) > max_samples:
+            idx = rng.choice(len(pixels), max_samples, replace=False)
+            fit_pixels = pixels[idx]
+        else:
+            fit_pixels = pixels
+
+        gmm = GaussianMixture(n_components=n_comp, covariance_type='diag',
+                               init_params='random', random_state=42, max_iter=100)
+        gmm.fit(fit_pixels)
+        labels = gmm.predict(pixels).reshape(h, w)
+
+        # Step 3: Pick the component closest to blue hue (~100/255 normalised)
+        target_hue = 100.0 / 255.0
+        best_comp = 0
+        best_dist = float('inf')
+        for c in range(n_comp):
+            mean_hue = gmm.means_[c][0]  # H channel mean
+            dist = abs(mean_hue - target_hue)
+            if dist < best_dist:
+                best_dist = dist
+                best_comp = c
+
+        color_mask = (labels == best_comp).astype(np.uint8)
+
+        # Step 4: Morph cleanup
+        ok = self.params['morph_open_ksize']
+        ck = self.params['morph_close_ksize']
+        color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_OPEN,
+                                       cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ok, ok)))
+        color_mask = cv2.morphologyEx(color_mask, cv2.MORPH_CLOSE,
+                                       cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
+
+        # Step 5: Contour → ellipse fit
+        contours, _ = cv2.findContours(color_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
+        min_area = self.params['min_area_ratio'] * img_area
+        max_ar = self.params['max_aspect_ratio']
+        contours = [c for c in contours if len(c) >= 5 and cv2.contourArea(c) >= min_area]
+
+        ellipse_mask = np.zeros(color_mask.shape, np.uint8)
+        ellipse_fit = None
+        if contours:
+            biggest = max(contours, key=cv2.contourArea)
+            if self.params['use_ransac']:
+                ellipse_fit, self._ransac_inlier_ratio = ransac_fit_ellipse(
+                    biggest,
+                    n_iter=self.params['ransac_iter'],
+                    inlier_thresh=self.params['ransac_thresh'],
+                )
+            else:
+                hull = cv2.convexHull(biggest)
+                ellipse_fit = cv2.fitEllipse(hull if len(hull) >= 5 else biggest)
+
+            if ellipse_fit is not None:
+                axes = ellipse_fit[1]
+                ar = max(axes) / max(min(axes), 1)
+                if ar <= max_ar:
+                    cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+                else:
+                    ellipse_fit = None
+
+        self.ellipse_fit = ellipse_fit
+        self.color_mask = color_mask * 255
+        self.contours = contours
+        self._gmm = gmm
+        self._labels = labels
+
+        return ellipse_mask
+
+
 # Registry for easy looping
 SEGMENTERS = {
     'br_ellipse': BREllipseSegmenter,
@@ -1210,4 +1328,5 @@ SEGMENTERS = {
     'otsu_br': OtsuBREllipseSegmenter,
     'adaptive_hsv': AdaptiveHSVSegmenter,
     'canny_adaptive_hsv': CannyAdaptiveHSVSegmenter,
+    'gmm': GMMSegmenter,
 }

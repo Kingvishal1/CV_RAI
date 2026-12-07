@@ -129,6 +129,25 @@ segment_canny_adaptive = _make_canny_adaptive_fn(dict(
     s_candidates=list(range(5, 50, 3)),
     canny_low=50, canny_high=100, dilate_iter=5, edge_close_ksize=15,
     canny_weight=0.5))
+# GMM — unsupervised, no threshold sweep
+def _make_gmm_fn(fixed_params):
+    """GMM segmenter ignores sweep threshold — it's fully unsupervised."""
+    def seg_fn(img_u8, thresh):
+        img_float = img_u8.astype(np.float32) / 255.0
+        segm = SEGMENTERS['gmm'](**fixed_params)
+        mask = segm.segment(img_float)
+        return (mask > 0).astype(np.uint8)
+    return seg_fn
+
+segment_gmm = _make_gmm_fn(dict(
+    n_components=2, morph_close_ksize=31))
+segment_gmm_ransac = _make_gmm_fn(dict(
+    n_components=2, morph_close_ksize=31,
+    use_ransac=True, ransac_iter=1500, ransac_thresh=3.0))
+segment_gmm_3comp = _make_gmm_fn(dict(
+    n_components=3, morph_close_ksize=31))
+
+
 segment_canny_adaptive_cw03 = _make_canny_adaptive_fn(dict(
     h_low=80, h_high=130, v_low=20, v_high=240, morph_close_ksize=31,
     s_candidates=list(range(5, 50, 3)),
@@ -417,6 +436,10 @@ SEG_FN_MAP = {
     "segment_canny_adaptive":          segment_canny_adaptive,
     "segment_canny_adaptive_cw03":     segment_canny_adaptive_cw03,
     "segment_canny_adaptive_cw07":     segment_canny_adaptive_cw07,
+    # GMM (unsupervised)
+    "segment_gmm":                     segment_gmm,
+    "segment_gmm_ransac":              segment_gmm_ransac,
+    "segment_gmm_3comp":               segment_gmm_3comp,
 }
 
 METHODS = [
