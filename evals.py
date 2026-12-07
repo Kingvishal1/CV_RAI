@@ -108,6 +108,39 @@ segment_adaptive_fine_mc15 = _make_adaptive_fn(dict(
     s_candidates=list(range(5, 50, 3))))
 
 
+# Canny (standalone, no ellipse prior) — sweeps color_thresh for the B-R mask
+segment_canny = _make_seg_fn('canny_color', dict(
+    blur_ksize=5, blur_sigma=2.0, canny_low=50, canny_high=100,
+    dilate_iter=10, morph_ksize=5, edge_close_ksize=15))
+
+
+# Canny + Adaptive HSV — combined method, self-tuning
+def _make_canny_adaptive_fn(fixed_params):
+    """Canny+Adaptive segmenter ignores sweep threshold — it picks its own per image."""
+    def seg_fn(img_u8, thresh):
+        img_float = img_u8.astype(np.float32) / 255.0
+        segm = SEGMENTERS['canny_adaptive_hsv'](**fixed_params)
+        mask = segm.segment(img_float)
+        return (mask > 0).astype(np.uint8)
+    return seg_fn
+
+segment_canny_adaptive = _make_canny_adaptive_fn(dict(
+    h_low=80, h_high=130, v_low=20, v_high=240, morph_close_ksize=31,
+    s_candidates=list(range(5, 50, 3)),
+    canny_low=50, canny_high=100, dilate_iter=5, edge_close_ksize=15,
+    canny_weight=0.5))
+segment_canny_adaptive_cw03 = _make_canny_adaptive_fn(dict(
+    h_low=80, h_high=130, v_low=20, v_high=240, morph_close_ksize=31,
+    s_candidates=list(range(5, 50, 3)),
+    canny_low=50, canny_high=100, dilate_iter=5, edge_close_ksize=15,
+    canny_weight=0.3))
+segment_canny_adaptive_cw07 = _make_canny_adaptive_fn(dict(
+    h_low=80, h_high=130, v_low=20, v_high=240, morph_close_ksize=31,
+    s_candidates=list(range(5, 50, 3)),
+    canny_low=50, canny_high=100, dilate_iter=5, edge_close_ksize=15,
+    canny_weight=0.7))
+
+
 # B-R variants: sweep morph_close_ksize and blur_sigma
 segment_br_mc31 = _make_seg_fn('br_ellipse', dict(blur_ksize=5, blur_sigma=2.0, morph_close_ksize=31))
 segment_br_mc21 = _make_seg_fn('br_ellipse', dict(blur_ksize=5, blur_sigma=2.0, morph_close_ksize=21))
@@ -378,6 +411,12 @@ SEG_FN_MAP = {
     "segment_adaptive_v3022":          segment_adaptive_v3022,
     "segment_adaptive_fine":           segment_adaptive_fine,
     "segment_adaptive_fine_mc15":      segment_adaptive_fine_mc15,
+    # Canny (standalone)
+    "segment_canny":                   segment_canny,
+    # Canny + Adaptive HSV (combined)
+    "segment_canny_adaptive":          segment_canny_adaptive,
+    "segment_canny_adaptive_cw03":     segment_canny_adaptive_cw03,
+    "segment_canny_adaptive_cw07":     segment_canny_adaptive_cw07,
 }
 
 METHODS = [
@@ -385,12 +424,18 @@ METHODS = [
     ("DC V30-220 R1500 (T=40)",  "segment_hsv_dc_wide_v3022_r1500", FINE_THRESHOLDS, "o-",  "tab:gray"),
     ("DC V20-240 R1500 (T=34)",  "segment_hsv_dc_wide_v2040_r1500", FINE_THRESHOLDS, "o-",  "silver"),
     ("DC V20-240 mc15 R1500",    "segment_hsv_dc_wide_v2040_mc15_r1500", FINE_THRESHOLDS, "o-", "dimgray"),
+    # Canny standalone (edge-based, sweeps B-R thresh)
+    ("Canny colour",             "segment_canny",                  BR_THRESHOLDS,       "v-",  "tab:purple"),
     # Adaptive (self-tuning per image)
     ("Adaptive V20-240",         "segment_adaptive_v2040",          ADAPTIVE_THRESHOLDS, "D-",  "tab:blue"),
     ("Adaptive V20-240 mc15",    "segment_adaptive_v2040_mc15",     ADAPTIVE_THRESHOLDS, "D-",  "dodgerblue"),
     ("Adaptive V30-220",         "segment_adaptive_v3022",          ADAPTIVE_THRESHOLDS, "D-",  "tab:green"),
     ("Adaptive fine",            "segment_adaptive_fine",           ADAPTIVE_THRESHOLDS, "D-",  "tab:orange"),
     ("Adaptive fine mc15",       "segment_adaptive_fine_mc15",      ADAPTIVE_THRESHOLDS, "D-",  "tab:red"),
+    # Canny + Adaptive HSV (combined — the "improved" method)
+    ("Canny+Adaptive cw=0.3",    "segment_canny_adaptive_cw03",    ADAPTIVE_THRESHOLDS, "s-",  "darkviolet"),
+    ("Canny+Adaptive cw=0.5",    "segment_canny_adaptive",         ADAPTIVE_THRESHOLDS, "s-",  "magenta"),
+    ("Canny+Adaptive cw=0.7",    "segment_canny_adaptive_cw07",    ADAPTIVE_THRESHOLDS, "s-",  "deeppink"),
 ]
 
 

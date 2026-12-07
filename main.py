@@ -56,7 +56,7 @@ HSV_FIXED_CONFIGS = {
 
 
 def main():
-    img, gray_img = seg.load_image("Dataset_25/Easy/images/000020.png")
+    img, gray_img = seg.load_image("Dataset_25/Easy/images/000030.png")
     img_u8 = (img * 255).astype(np.uint8)
 
     # ========== Method 1: B-R + RANSAC Ellipse ==========
@@ -85,6 +85,19 @@ def main():
           f"inlier ratio={hsv._ransac_inlier_ratio:.3f}, "
           f"evals={hsv._n_evals}/{len(list(range(5, 50, 3)))})")
 
+    # ========== Method 3: Fixed HSV, no RANSAC (fast, for real-time) ==========
+    t0 = time.perf_counter()
+    hsv_fast = SEGMENTERS['hsv_ellipse'](
+        blur_ksize=5, blur_sigma=2.0,
+        h_low=80, h_high=130,
+        s_low=34, s_high=255,
+        v_low=20, v_high=240,
+        morph_close_ksize=31,
+    )
+    mask_hsv_fast = hsv_fast.segment(img)
+    t_fast = time.perf_counter() - t0
+    print(f"HSV fixed (no RANSAC): {t_fast*1000:.1f} ms")
+
     # ========== Perspective Warp ==========
     warped_br = None
     if br.ellipse_fit is not None:
@@ -94,16 +107,20 @@ def main():
     if hsv.ellipse_fit is not None:
         warped_hsv = warp_ellipse_to_disk(img_u8, hsv.ellipse_fit, output_size=256)
 
+    warped_fast = None
+    if hsv_fast.ellipse_fit is not None:
+        warped_fast = warp_ellipse_to_disk(img_u8, hsv_fast.ellipse_fit, output_size=256)
+
     # ========== Centroid of the AO (centre of the fitted ellipse) ==========
     centroids = {}
-    for name, segmenter in [("B-R", br), ("HSV", hsv)]:
+    for name, segmenter in [("B-R", br), ("HSV", hsv), ("HSV-fast", hsv_fast)]:
         if segmenter.ellipse_fit is not None:
             cx, cy = segmenter.ellipse_fit[0]
             centroids[name] = (cx, cy)
             print(f"{name} centroid: ({cx:.1f}, {cy:.1f})")
 
     # ========== Display ==========
-    fig, axes = plt.subplots(2, 3, figsize=(15, 10))
+    fig, axes = plt.subplots(3, 3, figsize=(15, 14))
     fig.suptitle("Segmentation + Perspective Warp", fontsize=16, fontweight='bold')
 
     # Row 1: B-R + RANSAC Ellipse
@@ -132,8 +149,21 @@ def main():
     else:
         axes[1, 2].text(0.5, 0.5, "No ellipse", ha='center', va='center')
 
+    # Row 3: Fixed HSV (no RANSAC)
+    axes[2, 0].imshow(img_u8[:, :, ::-1])
+    axes[2, 0].set_title("Original")
+
+    axes[2, 1].imshow(mask_hsv_fast, cmap="gray")
+    axes[2, 1].set_title("HSV fixed s=34 (no RANSAC)")
+
+    if warped_fast is not None:
+        axes[2, 2].imshow(warped_fast[:, :, ::-1])
+        axes[2, 2].set_title("Warped (256×256)")
+    else:
+        axes[2, 2].text(0.5, 0.5, "No ellipse", ha='center', va='center')
+
     # Mark the centroid on each mask
-    for ax, name in [(axes[0, 1], "B-R"), (axes[1, 1], "HSV")]:
+    for ax, name in [(axes[0, 1], "B-R"), (axes[1, 1], "HSV"), (axes[2, 1], "HSV-fast")]:
         if name in centroids:
             ax.plot(*centroids[name], 'r+', markersize=15, markeredgewidth=2)
 
@@ -143,6 +173,8 @@ def main():
     axes[0, 0].annotate("B-R + RANSAC", xy=(-0.15, 0.5), xycoords='axes fraction',
                          ha='right', va='center', fontsize=13, fontweight='bold', rotation=90)
     axes[1, 0].annotate("Adaptive HSV", xy=(-0.15, 0.5), xycoords='axes fraction',
+                         ha='right', va='center', fontsize=13, fontweight='bold', rotation=90)
+    axes[2, 0].annotate("HSV fast", xy=(-0.15, 0.5), xycoords='axes fraction',
                          ha='right', va='center', fontsize=13, fontweight='bold', rotation=90)
 
     plt.tight_layout()

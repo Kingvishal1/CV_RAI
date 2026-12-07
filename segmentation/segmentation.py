@@ -1065,6 +1065,139 @@ class AdaptiveHSVSegmenter(Segmenter):
         return ellipse_mask
 
 
+class CannyAdaptiveHSVSegmenter(Segmenter):
+    """
+    Combined Canny + Adaptive HSV segmenter.
+
+    Pipeline:
+    1. Run AdaptiveHSV to get the best ellipse fit (robust colour-based detection)
+    2. Run Canny edge detection on the original image
+    3. Mask Canny edges to the HSV colour region (removes irrelevant edges)
+    4. Fill the largest Canny contour within the ellipse region
+    5. Combine: intersect Canny fill with ellipse → union with ellipse
+
+    Result: ellipse shape overall (from HSV), with Canny-refined edges where
+    edge detection is reliable. Canny sharpens the boundary, HSV fills gaps.
+    """
+
+    def __init__(self, blur_ksize=5, blur_sigma=2.0,
+                 h_low=80, h_high=130,
+                 s_candidates=None, s_high=255,
+                 v_low=20, v_high=240,
+                 morph_open_ksize=5, morph_close_ksize=31,
+                 min_area_ratio=0.005, max_aspect_ratio=2.5,
+                 ransac_iter=1500, ransac_thresh=3.0,
+                 canny_low=50, canny_high=100,
+                 dilate_iter=5, edge_close_ksize=15,
+                 canny_weight=0.5):
+        if s_candidates is None:
+            s_candidates = list(range(5, 50, 3))
+        super().__init__(
+            blur_ksize=blur_ksize, blur_sigma=blur_sigma,
+            h_low=h_low, h_high=h_high,
+            s_candidates=s_candidates, s_high=s_high,
+            v_low=v_low, v_high=v_high,
+            morph_open_ksize=morph_open_ksize, morph_close_ksize=morph_close_ksize,
+            min_area_ratio=min_area_ratio, max_aspect_ratio=max_aspect_ratio,
+            ransac_iter=ransac_iter, ransac_thresh=ransac_thresh,
+            canny_low=canny_low, canny_high=canny_high,
+            dilate_iter=dilate_iter, edge_close_ksize=edge_close_ksize,
+            canny_weight=canny_weight,
+        )
+
+    def segment(self, image):
+        if image.dtype != np.uint8:
+            img_uint8 = (image * 255).astype(np.uint8)
+        else:
+            img_uint8 = image.copy()
+
+        h, w = img_uint8.shape[:2]
+
+        # ---- Step 1: Run adaptive HSV to get ellipse ----
+        adaptive = AdaptiveHSVSegmenter(
+            blur_ksize=self.params['blur_ksize'],
+            blur_sigma=self.params['blur_sigma'],
+            h_low=self.params['h_low'], h_high=self.params['h_high'],
+            s_candidates=self.params['s_candidates'], s_high=self.params['s_high'],
+            v_low=self.params['v_low'], v_high=self.params['v_high'],
+            morph_open_ksize=self.params['morph_open_ksize'],
+            morph_close_ksize=self.params['morph_close_ksize'],
+            min_area_ratio=self.params['min_area_ratio'],
+            max_aspect_ratio=self.params['max_aspect_ratio'],
+            ransac_iter=self.params['ransac_iter'],
+            ransac_thresh=self.params['ransac_thresh'],
+        )
+        hsv_mask = adaptive.segment(image)
+        ellipse_fit = adaptive.ellipse_fit
+        self._chosen_s_low = adaptive._chosen_s_low
+        self._ransac_inlier_ratio = adaptive._ransac_inlier_ratio
+        self._n_evals = adaptive._n_evals
+
+        if ellipse_fit is None:
+            self.ellipse_fit = None
+            self.canny_mask = np.zeros((h, w), np.uint8)
+            return hsv_mask * 255
+
+        # Build filled ellipse mask (hsv_mask is 0/1, need 0/255)
+        ellipse_mask = np.zeros((h, w), np.uint8)
+        cv2.ellipse(ellipse_mask, ellipse_fit, 255, -1)
+
+        # ---- Step 2: Canny edge detection ----
+        bk = self.params['blur_ksize']
+        bs = self.params['blur_sigma']
+        blurred = cv2.GaussianBlur(img_uint8, (bk, bk), bs)
+        gray = cv2.cvtColor(blurred, cv2.COLOR_BGR2GRAY)
+        canny_edges = cv2.Canny(gray, self.params['canny_low'], self.params['canny_high'])
+
+        # ---- Step 3: Mask edges to HSV colour region ----
+        # Use the HSV mask at the chosen s_low to focus Canny edges
+        hsv_img = cv2.cvtColor(blurred, cv2.COLOR_BGR2HSV)
+        lower = np.array([self.params['h_low'], self.params['s_candidates'][0],
+                          self.params['v_low']])
+        upper = np.array([self.params['h_high'], self.params['s_high'],
+                          self.params['v_high']])
+        colour_region = cv2.inRange(hsv_img, lower, upper)
+
+        mk = self.params['morph_open_ksize']
+        dilate_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (mk * 2 + 1, mk * 2 + 1))
+        dilated_colour = cv2.dilate(colour_region, dilate_kernel,
+                                     iterations=self.params['dilate_iter'])
+        masked_edges = cv2.bitwise_and(canny_edges, dilated_colour)
+
+        # Close edge gaps
+        eck = self.params['edge_close_ksize']
+        edge_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (eck, eck))
+        masked_edges = cv2.morphologyEx(masked_edges, cv2.MORPH_CLOSE, edge_kernel, iterations=2)
+
+        # ---- Step 4: Fill largest Canny contour ----
+        contours, _ = cv2.findContours(masked_edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        canny_mask = np.zeros((h, w), np.uint8)
+        if contours:
+            biggest = max(contours, key=cv2.contourArea)
+            cv2.drawContours(canny_mask, [biggest], -1, 255, cv2.FILLED)
+
+        # ---- Step 5: Combine ----
+        # Intersect Canny with ellipse (keeps Canny edges but only inside ellipse)
+        # then union with a slightly shrunk ellipse (fills interior gaps)
+        cw = self.params['canny_weight']
+        shrunk_ellipse = np.zeros((h, w), np.uint8)
+        shrunk = (ellipse_fit[0],
+                  (ellipse_fit[1][0] * (1 - cw), ellipse_fit[1][1] * (1 - cw)),
+                  ellipse_fit[2])
+        cv2.ellipse(shrunk_ellipse, shrunk, 255, -1)
+
+        # Canny within ellipse + shrunk ellipse interior
+        canny_in_ellipse = cv2.bitwise_and(canny_mask, ellipse_mask)
+        final_mask = cv2.bitwise_or(canny_in_ellipse, shrunk_ellipse)
+
+        self.ellipse_fit = ellipse_fit
+        self.canny_edges = canny_edges
+        self.canny_mask = canny_mask
+        self.masked_edges = masked_edges
+
+        return final_mask
+
+
 # Registry for easy looping
 SEGMENTERS = {
     'br_ellipse': BREllipseSegmenter,
@@ -1076,4 +1209,5 @@ SEGMENTERS = {
     'two_pass_hsv': TwoPassHSVEllipseSegmenter,
     'otsu_br': OtsuBREllipseSegmenter,
     'adaptive_hsv': AdaptiveHSVSegmenter,
+    'canny_adaptive_hsv': CannyAdaptiveHSVSegmenter,
 }
