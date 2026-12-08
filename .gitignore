@@ -2,3 +2,16 @@
 Dataset_25.zip
 Dataset_25/
 .venv/
+
+# Local video datasets and Task 2 outputs
+/dataset/
+/results/
+/centroid_data.csv
+/centroid_track.png
+/swing_analysis.png
+/shape_analysis.png
+/frequency_analysis.png
+
+# Python bytecode
+__pycache__/
+*.pyc
