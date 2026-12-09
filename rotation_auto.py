@@ -15,7 +15,7 @@ from scipy.signal import find_peaks
 from segmentation.segmentation import SEGMENTERS
 from centroid_compensate import CentroidCompensatedMatcher
 
-VIDEO = "suntest1234.mp4"
+VIDEO = "Dataset_25/sun_long_1.mp4"
 STEP = 40          # process every 40th frame
 PATCH = 256         # cropped sun size
 MIN_PERIOD_S = 20     # peaks closer than this = same rotation
