@@ -22,14 +22,6 @@ if SUN_MODE:
 else:
     HSV_PARAMS = dict(h_low=80, h_high=130, v_low=20, v_high=240)
 
-# Use fixed HSV (fast, no RANSAC) for speed
-segmenter = SEGMENTERS['hsv_ellipse'](
-    blur_ksize=5, blur_sigma=2.0,
-    s_low=34, s_high=255,
-    morph_close_ksize=31,
-    **HSV_PARAMS,
-)
-
 cap = cv2.VideoCapture(video_path)
 total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 fps = cap.get(cv2.CAP_PROP_FPS)
@@ -49,19 +41,30 @@ while True:
 
     img_float = frame.astype(np.float32) / 255.0
 
-    # Re-create segmenter each time (resets internal state)
-    seg = SEGMENTERS['hsv_ellipse'](
-        blur_ksize=5, blur_sigma=2.0,
-        s_low=34, s_high=255,
+    # Adaptive HSV with RANSAC (accurate, picks best S threshold per frame)
+    seg = SEGMENTERS['adaptive_hsv'](
         morph_close_ksize=31,
+        ransac_iter=500, ransac_thresh=2.0,
+        s_candidates=list(range(5, 50, 3)),
         **HSV_PARAMS,
     )
     seg.segment(img_float)
 
     if seg.ellipse_fit is not None:
         cx, cy = seg.ellipse_fit[0]
-        centroids.append((frame_num, cx, cy))
-        print(f"  Frame {frame_num:>6d}: centroid ({cx:.1f}, {cy:.1f})")
+        # Filter: ellipse must be reasonably large (>2% of image area)
+        ew, eh = seg.ellipse_fit[1]
+        ellipse_area = np.pi * (ew / 2) * (eh / 2)
+        h_img, w_img = frame.shape[:2]
+        area_ratio = ellipse_area / (h_img * w_img)
+        if area_ratio < 0.02:
+            print(f"  Frame {frame_num:>6d}: ellipse too small ({area_ratio:.3f}), skipping")
+        # Filter: reject jumps > 100px from previous centroid
+        elif centroids and np.hypot(cx - centroids[-1][1], cy - centroids[-1][2]) > 100:
+            print(f"  Frame {frame_num:>6d}: centroid jumped too far ({cx:.1f}, {cy:.1f}), skipping")
+        else:
+            centroids.append((frame_num, cx, cy))
+            print(f"  Frame {frame_num:>6d}: centroid ({cx:.1f}, {cy:.1f})  ellipse {ew:.0f}x{eh:.0f}")
     else:
         print(f"  Frame {frame_num:>6d}: no ellipse found")
 
@@ -81,8 +84,9 @@ cxs = np.array(cxs)
 cys = np.array(cys)
 times = frames / fps
 
-# ---- Plot 1: Centroid trajectory on the first frame ----
+# ---- Plot 1: Centroid trajectory on the start frame ----
 cap2 = cv2.VideoCapture(video_path)
+cap2.set(cv2.CAP_PROP_POS_FRAMES, START_FRAME)
 ret, first_frame = cap2.read()
 cap2.release()
 
