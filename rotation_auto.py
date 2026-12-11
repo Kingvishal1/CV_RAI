@@ -1,161 +1,153 @@
 """
-Task 3c: automatic rotation period with SIFT.
+Task 3c/3d/3e: rotation period and angular velocity of the AO using SIFT.
 
-Each frame: find the sun (fast HSV) -> crop it -> SIFT -> count matches with the first frame.
-The match count peaks every time the sun is back at its starting side,
-so the time between peaks is the rotation period.
+3c: match every frame with a reference frame. The match count peaks each time
+    the AO comes back to its start position, the gap between peaks is one rotation.
+3d: prints FPS and processing time for every frame.
+3e: angular velocity for every frame, using only the current and past frames.
 
-Run:  python rotation_auto.py      (Q to stop early)
+Run: python rotation_auto.py   (Q to stop)
 """
 import time
+from collections import deque
 import cv2
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.signal import find_peaks
 from segmentation.segmentation import SEGMENTERS
-from centroid_compensate import CentroidCompensatedMatcher
 
 VIDEO = "Dataset_25/sun_long_1.mp4"
-STEP = 40          # process every 40th frame
-PATCH = 256         # cropped sun size
-MIN_PERIOD_S = 20     # peaks closer than this = same rotation
-SHOW = True           # live window
-SMOOTH_WINDOW = 7
+SHOW = True
+STEP = 50                # process every STEP-th frame
+REF_SEARCH_FRAMES = 50  # pick the reference from this many frames at the start
+PATCH = 256             # crop size
+MIN_PERIOD_S = 300      # peaks closer than this are the same rotation
+LAG = 10.0              # angular velocity: compare with the frame this many seconds ago
+D = 3.5                # camera distance in sun radii (fitted on sun1.mp4)
+FOCAL = (PATCH / 2) / np.tan(np.arcsin(1 / D))
 
 sift = cv2.SIFT_create(nfeatures=800)
 matcher = cv2.BFMatcher()
 
-# only use the middle of the sun (the edge is squashed)
+# SIFT only looks at the middle of the sun, the edge is squashed
 centre_mask = np.zeros((PATCH, PATCH), np.uint8)
 cv2.circle(centre_mask, (PATCH // 2, PATCH // 2), int(PATCH * 0.38), 255, -1)
 
 
-# Calibrate once: run adaptive HSV on the first frame to pick s_low
-_cap = cv2.VideoCapture(VIDEO)
-_ok, _first = _cap.read()
-_cap.release()
-adaptive = SEGMENTERS['adaptive_hsv'](
-    h_low=8, h_high=35,       # orange
-    v_low=40, v_high=255,     # sun core is ~255 bright, don't cut at 240
-    morph_close_ksize=31,
-    ransac_iter=500, ransac_thresh=2.0,
-)
-adaptive.segment(_first)
-S_LOW = adaptive._chosen_s_low
-print(f"Adaptive HSV on frame 0 chose s_low = {S_LOW}")
-
-# Every frame: fast HSV with that s_low (fixed thresholds, plain fitEllipse, no RANSAC)
-segmenter = SEGMENTERS['hsv_ellipse'](
-    blur_ksize=5, blur_sigma=2.0,
-    h_low=8, h_high=35,
-    s_low=S_LOW, s_high=255,
-    v_low=40, v_high=255,
-    morph_close_ksize=31,
-)
+def make_segmenter(first_frame):
+    # adaptive HSV picks s_low on the first frame, then fast HSV uses it for every frame
+    adaptive = SEGMENTERS['adaptive_hsv'](h_low=8, h_high=35, v_low=40, v_high=255,
+                                          morph_close_ksize=31, ransac_iter=500, ransac_thresh=2.0)
+    adaptive.segment(first_frame)
+    s_low = adaptive._chosen_s_low
+    print(f"s_low = {s_low}")
+    return SEGMENTERS['hsv_ellipse'](blur_ksize=5, blur_sigma=2.0, h_low=8, h_high=35,
+                                     s_low=s_low, s_high=255, v_low=40, v_high=255,
+                                     morph_close_ksize=31)
 
 
-def segment_sun(frame):
-    segmenter.segment(frame)          # cv2 frame is uint8 BGR, which it expects
-    return segmenter.ellipse_fit
-
-
-def sun_patch(frame, ellipse, ref_centroid=None):
-    """Crop the globe from the frame and resize to PATCH x PATCH.
-
-    If ref_centroid is given, crop is centered on the reference centroid
-    (compensating for swing) but sized by the current ellipse.
-    """
+def sun_patch(frame, ellipse):
     (cx, cy), (w, h), _ = ellipse
     r = max(w, h) / 2
-    # Use reference centroid if available (removes swing from crop)
-    if ref_centroid is not None:
-        cx, cy = ref_centroid
     padded = cv2.copyMakeBorder(frame, PATCH, PATCH, PATCH, PATCH, cv2.BORDER_CONSTANT)
     x0, y0 = int(cx - r) + PATCH, int(cy - r) + PATCH
     crop = padded[y0:y0 + int(2 * r), x0:x0 + int(2 * r)]
     return cv2.cvtColor(cv2.resize(crop, (PATCH, PATCH)), cv2.COLOR_BGR2GRAY)
 
 
-def count_matches(ref, cur):
-    """Match each first-frame spot to its closest spot now; keep only clear matches (ratio test)."""
-    des1, des2 = ref[1], cur[1]
-    if des1 is None or des2 is None or len(des2) < 2:
-        return 0
-    good = 0
-    for best, second in matcher.knnMatch(des1, des2, k=2):
-        if best.distance < 0.75 * second.distance:
-            good += 1
-    return good
+def good_matches(des1, des2):
+    if des1 is None or des2 is None or len(des1) < 2 or len(des2) < 2:
+        return []
+    return [m for m, n in matcher.knnMatch(des1, des2, k=2) if m.distance < 0.75 * n.distance]
 
 
-def show_live(frame, ellipse, patch, kp, t, score, best):
+def to_ball(pts):
+    # pixel in the crop -> 3D point on the front of a unit ball D radii from the camera
+    rays = np.column_stack([pts - PATCH / 2, np.full(len(pts), FOCAL)])
+    rays /= np.linalg.norm(rays, axis=1, keepdims=True)
+    b = rays[:, 2] * D
+    dist = b - np.sqrt(np.clip(b ** 2 - (D ** 2 - 1), 0, None))
+    return dist[:, None] * rays - [0, 0, D]
+
+
+def rotation_angle(old, new):
+    # degrees the sun turned between two frames
+    good = good_matches(old[1], new[1])
+    if len(good) < 10:
+        return None
+    A = to_ball(old[0][[m.queryIdx for m in good]])
+    B = to_ball(new[0][[m.trainIdx for m in good]])
+    U, _, Vt = np.linalg.svd(A.T @ B)       # best rotation from A to B (Kabsch)
+    R = Vt.T @ U.T
+    return np.degrees(np.arccos(np.clip((np.trace(R) - 1) / 2, -1, 1)))
+
+
+def show_live(frame, ellipse, patch, kp, t, score, best, fps, proc, omega):
     view = frame.copy()
     if ellipse is not None:
         cv2.ellipse(view, ellipse, (0, 255, 0), 3)
     view = cv2.resize(view, (640, 400))
-    cv2.putText(view, f"t = {t:.2f} s", (10, 35), cv2.FONT_HERSHEY_SIMPLEX, 1.0, (255, 255, 255), 2)
 
-    side_w = 300
-    side_h = 400
-    side = np.zeros((side_h, side_w, 3), np.uint8)
+    side = np.zeros((400, 300, 3), np.uint8)
+    font, white, grey, dark = cv2.FONT_HERSHEY_SIMPLEX, (255, 255, 255), (170, 170, 170), (80, 80, 80)
     if patch is not None:
-        kp_img = cv2.drawKeypoints(patch, kp, None, color=(0, 255, 255))
-        # Resize patch to fit in the side panel
-        display_sz = min(side_w - 20, side_h - 80)
-        kp_img = cv2.resize(kp_img, (display_sz, display_sz))
-        x_off = (side_w - display_sz) // 2
-        side[:display_sz, x_off:x_off + display_sz] = kp_img
-    bar = int(260 * score / max(best, 1))
-    cv2.rectangle(side, (20, side_h - 100), (20 + bar, side_h - 70), (0, 0, 255), -1)
-    cv2.putText(side, f"matches: {score}", (20, side_h - 110), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+        img = cv2.drawKeypoints(patch, kp, None, color=(0, 255, 255))
+        cv2.circle(img, (PATCH // 2, PATCH // 2), int(PATCH * 0.38), (128, 128, 128), 1, cv2.LINE_AA)
+        side[10:250, 30:270] = cv2.resize(img, (240, 240))
 
-    cv2.imshow("Task 3c - Q to stop", np.hstack([view, side]))
+    cv2.putText(side, f"matches: {score}", (10, 266), font, 0.45, white, 1, cv2.LINE_AA)
+    cv2.rectangle(side, (10, 273), (290, 283), dark, 1)
+    fill = int(280 * min(score / max(best, 1), 1.0))
+    if fill > 0:
+        cv2.rectangle(side, (10, 273), (10 + fill, 283), (0, 0, 255), -1)
+    cv2.line(side, (10, 296), (290, 296), dark, 1)
+
+    stats = [("FPS", f"{fps:.1f}"),
+             ("Processing time (per frame)", f"{proc * 1000:.1f} ms"),
+             ("Time", f"{t:.2f} s"),
+             ("Ang. velocity", f"{omega:.3f} deg/s" if omega else "warming up"),
+             ("Rotation", f"{360 / omega:.0f} s/rot" if omega else "-")]
+    for i, (label, value) in enumerate(stats):
+        y = 315 + 19 * i
+        width = cv2.getTextSize(value, font, 0.45, 1)[0][0]
+        cv2.putText(side, label, (10, y), font, 0.45, grey, 1, cv2.LINE_AA)
+        cv2.putText(side, value, (290 - width, y), font, 0.45, white, 1, cv2.LINE_AA)
+
+    cv2.imshow("Sun rotation tracker (SIFT) - press Q to quit", np.hstack([view, side]))
     return cv2.waitKey(1) & 0xFF != ord('q')
 
 
 cap = cv2.VideoCapture(VIDEO)
 fps = cap.get(cv2.CAP_PROP_FPS)
+ok, frame = cap.read()
+segmenter = make_segmenter(frame)
+cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
 
-REF_SEARCH_FRAMES = 50  # check first N sampled frames to find best reference
-
-# --- Pass 1: find best reference frame (most SIFT features) ---
-comp_matcher = CentroidCompensatedMatcher(ratio_thresh=0.75, patch_size=PATCH)
-ref = None
-ref_frame_idx = 0
-ref_centroid = None
-best_nfeatures = 0
-candidates = []
-idx = 0
-while len(candidates) < REF_SEARCH_FRAMES:
+# Pass 1: the frame with the most SIFT features out of the first REF_SEARCH_FRAMES is the reference
+ref, ref_centre, ref_idx, most = None, None, 0, 0
+found, idx = 0, 0
+while found < REF_SEARCH_FRAMES:
     ok, frame = cap.read()
     if not ok:
         break
     idx += 1
     if idx % STEP:
         continue
-    ellipse = segment_sun(frame)
+    segmenter.segment(frame)
+    ellipse = segmenter.ellipse_fit
     if ellipse is None:
         continue
-    patch = sun_patch(frame, ellipse)
-    kp, des = sift.detectAndCompute(patch, centre_mask)
-    n_feat = len(kp) if kp else 0
-    centroid = ellipse[0]  # (cx, cy) in full-frame coords
-    candidates.append((idx, n_feat, kp, des, centroid))
-    print(f"  ref search frame {idx}: {n_feat} features, centroid ({centroid[0]:.0f}, {centroid[1]:.0f})")
-    if n_feat > best_nfeatures:
-        best_nfeatures = n_feat
-        ref = (kp, des)
-        ref_centroid = centroid
-        ref_frame_idx = idx
+    found += 1
+    kp, des = sift.detectAndCompute(sun_patch(frame, ellipse), centre_mask)
+    if len(kp) > most:
+        ref, ref_centre, ref_idx, most = des, np.float32(ellipse[0]), idx, len(kp)
+print(f"Reference: frame {ref_idx} with {most} features")
 
-comp_matcher.set_reference(*ref, ref_centroid)
-print(f"Best reference: frame {ref_frame_idx} with {best_nfeatures} features, "
-      f"centroid ({ref_centroid[0]:.0f}, {ref_centroid[1]:.0f})\n")
-
-# --- Pass 2: start from reference frame and track forward ---
-cap.set(cv2.CAP_PROP_POS_FRAMES, ref_frame_idx)
-times, scores, drifts, proc_times = [], [], [], []
-idx = ref_frame_idx
+# Pass 2: go back to the reference frame and run through the video
+cap.set(cv2.CAP_PROP_POS_FRAMES, ref_idx)
+history = deque(maxlen=int(LAG * fps / STEP))   # last LAG seconds of frames
+times, scores, drifts, proc_times, omegas = [], [], [], [], []
+idx = ref_idx
 while True:
     ok, frame = cap.read()
     if not ok:
@@ -163,67 +155,79 @@ while True:
     idx += 1
     if idx % STEP:
         continue
-
+    t = idx / fps
     t0 = time.perf_counter()
-    ellipse = segment_sun(frame)
-    patch, kp, score, drift = None, [], 0, 0.0
+
+    segmenter.segment(frame)
+    ellipse = segmenter.ellipse_fit
+    patch, kp, score, omega = None, [], 0, None
     if ellipse is not None:
-        patch = sun_patch(frame, ellipse, ref_centroid=ref_centroid)
+        patch = sun_patch(frame, ellipse)
         kp, des = sift.detectAndCompute(patch, centre_mask)
-        centroid = ellipse[0]
-        score, drift = comp_matcher.match_with_drift_info(kp, des, centroid)
-        times.append(idx / fps)
+        pts = np.float32([k.pt for k in kp]).reshape(-1, 2)
+
+        # 3c: matches with the reference frame
+        score = len(good_matches(ref, des))
+        times.append(t)
         scores.append(score)
-        drifts.append(drift)
+        drifts.append(np.linalg.norm(np.float32(ellipse[0]) - ref_centre))
+
+        # 3e: angle turned since the oldest frame we kept (LAG seconds ago)
+        if len(history) >= fps / STEP:          # wait for 1 s of past frames
+            t_old, old = history[0]
+            angle = rotation_angle(old, (pts, des))
+            if angle is not None:
+                omega = angle / (t - t_old)
+                omegas.append((t, omega))
+        history.append((t, (pts, des)))
+
     proc = time.perf_counter() - t0
     proc_times.append(proc)
-    print(f"FPS: {fps:.1f} / Processing time: {proc:.3f}s / drift: {drift:.1f}px")
+    w = f"{omega:.3f} deg/s ({360 / omega:.0f} s/rotation)" if omega else "warming up"
+    print(f"FPS: {fps:.1f} / Processing time: {proc:.3f}s / angular velocity: {w}")
 
-    if SHOW and not show_live(frame, ellipse, patch, kp, idx / fps, score, max(scores[1:], default=1)):
+    if SHOW and not show_live(frame, ellipse, patch, kp, t, score, max(scores[1:], default=1), fps, proc, omega):
         break
 
 cap.release()
 cv2.destroyAllWindows()
 
 proc_times = np.array(proc_times)
-print(f"\nProcessing time per frame: mean {proc_times.mean() * 1000:.1f} ms, "
-      f"max {proc_times.max() * 1000:.1f} ms (frame budget 1/fps = {1000 / fps:.1f} ms)")
+print(f"\nProcessing time: mean {proc_times.mean() * 1000:.1f} ms, max {proc_times.max() * 1000:.1f} ms "
+      f"(1/fps = {1000 / fps:.1f} ms)")
 
-# Peaks = sun back at its starting side
+omega_t, omega_v = np.array(omegas).T if omegas else (np.array([]), np.array([]))
+if len(omega_v):
+    print(f"3e average angular velocity: {omega_v.mean():.3f} deg/s -> {360 / omega_v.mean():.0f} s/rotation")
+
+# 3c: peaks in the (smoothed) match count = back at the start position
 times, scores = np.array(times), np.array(scores)
-# Smooth the match signal to reduce SIFT noise
-scores_smooth = np.convolve(scores, np.ones(SMOOTH_WINDOW) / SMOOTH_WINDOW, mode='same')
-# Skip early frames (self-match region) for peak detection
-peaks, _ = find_peaks(scores_smooth, distance=int(MIN_PERIOD_S * fps / STEP),
-                      prominence=0.3 * scores_smooth[1:].max())
+win = max(1, int(fps / STEP))              # smooth over ~1 s
+smooth = np.convolve(scores, np.ones(win) / win, mode='same')
+after_start = times - times[0] > 10
+peaks, _ = find_peaks(smooth, distance=int(MIN_PERIOD_S * fps / STEP), prominence=0.3 * smooth[after_start].max())
 peaks = peaks[times[peaks] - times[0] > MIN_PERIOD_S / 2]
-peak_times = np.concatenate([[times[0]], times[peaks]])   # start + every return
-periods = np.diff(peak_times)                              # each single rotation
+peak_times = np.concatenate([[times[0]], times[peaks]])
+periods = np.diff(peak_times)
 
-print("Peak times (s):", np.round(peak_times, 2))
-print("Each rotation (s):", np.round(periods, 2))
+print("Peak times (s):", np.round(peak_times, 1))
+print("Each rotation (s):", np.round(periods, 1))
 if len(periods):
-    # (last peak - first peak) / number of rotations: averages out timing errors
     period = (peak_times[-1] - peak_times[0]) / len(periods)
-    omega = 2 * np.pi / period
-    print(f"Rotation period: {period:.2f} s over {len(periods)} rotations "
-          f"(cycles vary by +/- {periods.std():.2f} s)")
-    print(f"Angular velocity: {omega:.4f} rad/s  ({np.degrees(omega):.2f} deg/s)  "
-          f"({60 / period:.2f} RPM)")
+    print(f"3c rotation period: {period:.1f} s over {len(periods)} rotations (+/- {periods.std():.1f} s), "
+          f"{360 / period:.3f} deg/s")
 
-fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 7), sharex=True)
-fig.suptitle("Task 3c: rotation period (centroid-compensated)", fontsize=14, fontweight='bold')
-
+fig, (ax1, ax2, ax3) = plt.subplots(3, 1, figsize=(12, 9), sharex=True)
 ax1.plot(times, scores, lw=0.5, alpha=0.4, label="raw")
-ax1.plot(times, scores_smooth, lw=1.5, label="smoothed")
-ax1.plot(times[peaks], scores_smooth[peaks], "rx", ms=10, label="peaks")
-ax1.set_ylabel("SIFT matches with reference")
+ax1.plot(times, smooth, lw=1.5, label="smoothed")
+ax1.plot(times[peaks], smooth[peaks], "rx", ms=10, label="peaks")
+ax1.set_ylabel("matches with reference frame")
 ax1.legend()
-ax1.grid(alpha=0.3)
-
-drifts = np.array(drifts)
 ax2.plot(times, drifts, lw=0.8, color='tab:orange')
-ax2.set_xlabel("time (s)")
-ax2.set_ylabel("centroid drift (px)")
-ax2.grid(alpha=0.3)
+ax2.set_ylabel("centre drift (px)")
+ax3.plot(omega_t, omega_v, lw=0.8, color='tab:green')
+ax3.set_ylabel("angular velocity (deg/s)")
+ax3.set_xlabel("time (s)")
+for ax in (ax1, ax2, ax3):
+    ax.grid(alpha=0.3)
 plt.show()
