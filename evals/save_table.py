@@ -1,10 +1,15 @@
 """Generate a results table image from evals/results.json."""
 import json
+import sys
 import matplotlib.pyplot as plt
 import matplotlib
 matplotlib.rcParams['font.family'] = 'monospace'
 
-with open("evals/results.json") as f:
+# Allow specifying input JSON and output PNG via args
+json_path = sys.argv[1] if len(sys.argv) > 1 else "evals/results.json"
+out_path = sys.argv[2] if len(sys.argv) > 2 else json_path.replace(".json", "_table.png")
+
+with open(json_path) as f:
     data = json.load(f)
 
 # Build table rows from best_by_j
@@ -44,8 +49,12 @@ cell_colors = []
 for row in rows:
     if "Adaptive fine" == row[0]:
         cell_colors.append(["#d4edda"] * len(headers))  # green highlight for best
+    elif "Canny+Adaptive" in row[0]:
+        cell_colors.append(["#f3e8ff"] * len(headers))  # light purple for combined
     elif "Adaptive" in row[0]:
         cell_colors.append(["#dbeafe"] * len(headers))  # light blue
+    elif "Canny" in row[0]:
+        cell_colors.append(["#fef3c7"] * len(headers))  # light yellow for canny
     else:
         cell_colors.append(["#f8f9fa"] * len(headers))  # light gray
 
@@ -97,5 +106,5 @@ fig.text(0.08, 0.02, summary_text, fontsize=10, fontfamily='monospace',
          bbox=dict(boxstyle='round,pad=0.5', facecolor='#f0f4f8', edgecolor='#adb5bd'))
 
 plt.tight_layout(rect=[0, 0.18, 1, 1])
-plt.savefig("evals/results_table.png", dpi=150, bbox_inches='tight')
-print("Saved evals/results_table.png")
+plt.savefig(out_path, dpi=150, bbox_inches='tight')
+print(f"Saved {out_path}")
