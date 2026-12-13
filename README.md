@@ -7,8 +7,8 @@ This entry point uses the team's adaptive HSV segmenter and Sun profile for
 every frame from either input. It measures the binary mask with image moments.
 
 ```bash
-# Watch the centroid update on each frame of your recorded studio video.
-python task2_centroid.py --video "/path/to/video_left_000.mp4" --out task2_video
+# Watch the centroid and automatic HSV outline on the longer studio recording.
+python task2_centroid.py --video "/path/to/video_left_000_1.mp4" --out task2_long_left
 
 # Optional USB Arducam input.
 python task2_centroid.py --camera 0 --out task2_camera
