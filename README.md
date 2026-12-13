@@ -8,10 +8,10 @@ every frame from either input. It measures the binary mask with image moments.
 
 ```bash
 # Watch the centroid and automatic HSV outline on the longer studio recording.
-python task2_centroid.py --video "/path/to/video_left_000_1.mp4" --out task2_long_left
+python track_centroid.py --video "/path/to/video_left_000_1.mp4" --out task2_long_left
 
 # Optional USB Arducam input.
-python task2_centroid.py --camera 0 --out task2_camera
+python track_centroid.py --camera 0 --out task2_camera
 ```
 
 Use a new output directory for each run. Press **Q** or **Esc** in the preview,
