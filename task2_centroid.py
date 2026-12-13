@@ -27,9 +27,11 @@ def measure(frame, segmenter):
     return mask, centre(mask)
 
 
-def annotate(frame, xy):
+def annotate(frame, mask, xy):
     overlay = frame.copy()
     if np.isfinite(xy).all():
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        cv2.drawContours(overlay, contours, -1, (0, 255, 0), 2, cv2.LINE_AA)
         x, y = np.rint(xy).astype(int)
         cv2.drawMarker(overlay, (x, y), (0, 255, 0), cv2.MARKER_CROSS, 24, 2)
         label = f'Centroid ({xy[0]:.2f}, {xy[1]:.2f}) px'
@@ -46,7 +48,7 @@ def write_image(path, image):
 
 def save_example(out, name, frame, mask, xy):
     write_image(out / f'{name}_mask.png', mask * 255)
-    write_image(out / f'{name}_centroid.png', annotate(frame, xy))
+    write_image(out / f'{name}_centroid.png', annotate(frame, mask, xy))
 
 
 def table(path, headers, rows):
@@ -104,7 +106,7 @@ def track(cap, segmenter, out, fps, preview, roi, max_frames):
                 writer.writerow(row)
                 file.flush()
                 if preview:
-                    cv2.imshow('AO centroid - press Q to finish', annotate(frame, xy))
+                    cv2.imshow('AO centroid - press Q to finish', annotate(frame, mask, xy))
                     if (cv2.waitKey(1) & 0xff) in (ord('q'), ord('Q'), 27):
                         break
         except KeyboardInterrupt:
