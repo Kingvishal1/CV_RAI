@@ -23,8 +23,7 @@ REF_SEARCH_FRAMES = 50  # pick the reference from this many frames at the start
 PATCH = 256             # crop size
 MIN_PERIOD_S = 300      # peaks closer than this are the same rotation
 LAG = 10.0              # angular velocity: compare with the frame this many seconds ago
-D = 3.5                # camera distance in sun radii (fitted on sun1.mp4)
-FOCAL = (PATCH / 2) / np.tan(np.arcsin(1 / D))
+F_CAM = 912.39          # A20 focal length fx in pixels (chessboard calibration at 1280x800)
 
 sift = cv2.SIFT_create(nfeatures=800)
 matcher = cv2.BFMatcher()
@@ -122,6 +121,13 @@ fps = cap.get(cv2.CAP_PROP_FPS)
 ok, frame = cap.read()
 segmenter = make_segmenter(frame)
 cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+
+# camera distance in sun radii (D) and the focal length in the crop, from the calibrated f and the sun's size
+segmenter.segment(frame)
+r = max(segmenter.ellipse_fit[1]) / 2
+D = np.sqrt(1 + (F_CAM / r) ** 2)
+FOCAL = (PATCH / 2) * F_CAM / r
+print(f"Sun radius {r:.0f} px -> D = {D:.2f} sun radii, crop focal = {FOCAL:.0f}")
 
 # Pass 1: the frame with the most SIFT features out of the first REF_SEARCH_FRAMES is the reference
 ref, ref_centre, ref_idx, most = None, None, 0, 0
