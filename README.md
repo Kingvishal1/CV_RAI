@@ -7,15 +7,15 @@ This entry point uses the team's adaptive HSV segmenter and Sun profile for
 every frame from either input. It measures the binary mask with image moments.
 
 ```bash
-# Live USB Arducam. Replace 0 with its index or /dev/video path.
-python task2_centroid.py --camera 0 --out task2_live
+# Watch the centroid update on each frame of your recorded studio video.
+python task2_centroid.py --video "/path/to/video_left_000.mp4" --out task2_video
 
-# Local file or a downloaded/mounted Google Drive file.
-python task2_centroid.py --video "/path/to/recording.mp4" --out task2_video --preview
+# Optional USB Arducam input.
+python task2_centroid.py --camera 0 --out task2_camera
 ```
 
 Use a new output directory for each run. Press **Q** or **Esc** in the preview,
-or interrupt a headless run with **Ctrl+C**, to finish and save the plots.
+or use `--no-preview` for a headless run and stop it with **Ctrl+C**.
 The CSV records raw centroids, displacement from the first valid centroid and
 missing detections as NaN. The plot shows horizontal and vertical displacement
 and the 2D trajectory. The summary includes peak-to-peak displacement and a

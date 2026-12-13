@@ -179,7 +179,7 @@ def run(args):
                                            s_candidates=list(range(5, 50, 3)),
                                            ransac_iter=500, ransac_thresh=2.0)
     cap = cv2.VideoCapture(native_source)
-    preview = live if args.preview is None else args.preview
+    preview = args.preview
     fps = expected = None
     try:
         if not cap.isOpened():
@@ -220,8 +220,8 @@ if __name__ == '__main__':
     parser.add_argument('--image', type=Path, help='Optional separate Task 2A still')
     parser.add_argument('--out', type=Path, required=True, help='New directory for plots, masks and CSVs')
     parser.add_argument('--background-roi', type=int, nargs=4, metavar=('X0', 'Y0', 'X1', 'Y1'))
-    parser.add_argument('--preview', action=argparse.BooleanOptionalAction, default=None,
-                        help='Show the overlay window (default on for a camera)')
+    parser.add_argument('--preview', action=argparse.BooleanOptionalAction, default=True,
+                        help='Show the centroid overlay by default; use --no-preview for batch runs')
     parser.add_argument('--max-frames', type=int, help='Optional limit for short tests')
     args = parser.parse_args()
     if args.max_frames is not None and args.max_frames <= 0:
