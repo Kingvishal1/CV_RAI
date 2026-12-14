@@ -30,7 +30,7 @@ matcher = cv2.BFMatcher()
 
 # SIFT only looks at the middle of the sun, the edge is squashed
 centre_mask = np.zeros((PATCH, PATCH), np.uint8)
-cv2.circle(centre_mask, (PATCH // 2, PATCH // 2), int(PATCH * 0.38), 255, -1)
+cv2.circle(centre_mask, (PATCH // 2, PATCH // 2), int(0.75 * PATCH / 2), 255, -1)   # inner 75% of the sun's radius
 
 
 def make_segmenter(first_frame):
