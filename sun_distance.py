@@ -23,7 +23,8 @@ def bottom_distance(img_l, img_r):
         return None
     Z = f * np.linalg.norm(T) / (ell_l[0][0] - ell_r[0][0])     # distance to the sun centre
     r_px = (sum(ell_l[1]) + sum(ell_r[1])) / 8                  # sun radius in pixels
-    return Z - Z * np.sin(np.arctan(r_px / f))                  # minus the real radius
+    R = Z * np.sin(np.arctan(r_px / f))                         # real radius
+    return Z - R, 2 * R                                         # distance to the bottom, diameter
 
 
 def frames(path):
@@ -44,16 +45,18 @@ parser.add_argument("--right", required=True, help="right video or image")
 parser.add_argument("--step", type=int, default=10, help="use every n-th frame")
 args = parser.parse_args()
 
-dists = []
+dists, diams = [], []
 for i, (img_l, img_r) in enumerate(zip(frames(args.left), frames(args.right))):
     if i % args.step == 0:
-        d = bottom_distance(img_l, img_r)
-        if d is not None:
-            dists.append(d)
-            print(f"frame {i}: {d / 1000:.2f} m")
+        res = bottom_distance(img_l, img_r)
+        if res is not None:
+            dists.append(res[0])
+            diams.append(res[1])
+            print(f"frame {i}: bottom {res[0] / 1000:.2f} m, diameter {res[1] / 1000:.2f} m")
 
 if dists:
-    dists = np.array(dists) / 1000
+    dists, diams = np.array(dists) / 1000, np.array(diams) / 1000
     print(f"Distance to sun bottom: {np.median(dists):.2f} m (median of {len(dists)} frames, std {dists.std():.2f} m)")
+    print(f"Sun diameter:           {np.median(diams):.2f} m (std {diams.std():.2f} m)")
 else:
     print("Sun not found")
