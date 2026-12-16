@@ -18,7 +18,7 @@ from segmentation.segmentation import SEGMENTERS
 
 VIDEO = "Dataset_25/sun_long_1.mp4"
 SHOW = True
-STEP = 1                # process every STEP-th frame
+STEP = 100                # process every STEP-th frame
 REF_SEARCH_FRAMES = 50  # pick the reference from this many frames at the start
 PATCH = 256             # crop size
 MIN_PERIOD_S = 300      # peaks closer than this are the same rotation
@@ -153,6 +153,7 @@ print(f"Reference: frame {ref_idx} with {most} features")
 cap.set(cv2.CAP_PROP_POS_FRAMES, ref_idx)
 history = deque(maxlen=int(LAG * fps / STEP))   # last LAG seconds of frames
 times, scores, drifts, proc_times, omegas = [], [], [], [], []
+step_times = []     # time taken by each step, one row per frame
 idx = ref_idx
 while True:
     ok, frame = cap.read()
@@ -166,17 +167,21 @@ while True:
 
     segmenter.segment(frame)
     ellipse = segmenter.ellipse_fit
+    t1 = time.perf_counter()
     patch, kp, score, omega = None, [], 0, None
     if ellipse is not None:
         patch = sun_patch(frame, ellipse)
+        t2 = time.perf_counter()
         kp, des = sift.detectAndCompute(patch, centre_mask)
         pts = np.float32([k.pt for k in kp]).reshape(-1, 2)
+        t3 = time.perf_counter()
 
         # 3c: matches with the reference frame
         score = len(good_matches(ref, des))
         times.append(t)
         scores.append(score)
         drifts.append(np.linalg.norm(np.float32(ellipse[0]) - ref_centre))
+        t4 = time.perf_counter()
 
         # 3e: angle turned since the oldest frame we kept (LAG seconds ago)
         if len(history) >= fps / STEP:          # wait for 1 s of past frames
@@ -186,6 +191,8 @@ while True:
                 omega = angle / (t - t_old)
                 omegas.append((t, omega))
         history.append((t, (pts, des)))
+        t5 = time.perf_counter()
+        step_times.append([t1 - t0, t2 - t1, t3 - t2, t4 - t3, t5 - t4])
 
     proc = time.perf_counter() - t0
     proc_times.append(proc)
@@ -201,6 +208,21 @@ cv2.destroyAllWindows()
 proc_times = np.array(proc_times)
 print(f"\nProcessing time: mean {proc_times.mean() * 1000:.1f} ms, max {proc_times.max() * 1000:.1f} ms "
       f"(1/fps = {1000 / fps:.1f} ms)")
+
+
+def print_row(name, sec):
+    ms = np.array(sec) * 1000
+    print(f"{name:<14}{ms.mean():>8.1f}{np.median(ms):>9.1f}{np.percentile(ms, 99):>8.1f}{ms.max():>8.1f}")
+
+
+# 3d: time taken by each step (99% = 99 out of 100 frames were faster than this)
+print(f"\n{'Step (ms)':<14}{'mean':>8}{'median':>9}{'99%':>8}{'max':>8}")
+if step_times:
+    for name, column in zip(["Segmentation", "Crop", "SIFT", "Matching", "Ang. velocity"], np.array(step_times).T):
+        print_row(name, column)
+print_row("Total", proc_times)
+over = (proc_times > 1 / fps).sum()
+print(f"Frames over {1000 / fps:.1f} ms: {over} of {len(proc_times)} ({100 * over / len(proc_times):.2f}%)\n")
 
 omega_t, omega_v = np.array(omegas).T if omegas else (np.array([]), np.array([]))
 if len(omega_v):
