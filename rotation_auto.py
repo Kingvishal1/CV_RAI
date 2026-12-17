@@ -18,7 +18,7 @@ from segmentation.segmentation import SEGMENTERS
 
 VIDEO = "Dataset_25/sun_long_1.mp4"
 SHOW = True
-STEP = 100                # process every STEP-th frame
+STEP = 1                # process every STEP-th frame
 REF_SEARCH_FRAMES = 50  # pick the reference from this many frames at the start
 PATCH = 256             # crop size
 MIN_PERIOD_S = 300      # peaks closer than this are the same rotation
