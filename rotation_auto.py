@@ -16,7 +16,7 @@ import matplotlib.pyplot as plt
 from scipy.signal import find_peaks
 from segmentation.segmentation import SEGMENTERS
 
-VIDEO = "Dataset_25/sunbottom.mp4"
+VIDEO = "Dataset_25/sun_long_1.mp4"
 SHOW = True
 STEP = 1                # process every STEP-th frame
 REF_SEARCH_FRAMES = 50  # pick the reference from this many frames at the start
