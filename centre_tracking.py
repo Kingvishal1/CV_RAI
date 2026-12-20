@@ -24,7 +24,7 @@ OUT = "report_figures/sunbottom"
 # fits an ellipse to each with RANSAC and keeps the best fit
 segmenter = SEGMENTERS['adaptive_hsv'](h_low=10, h_high=35, v_low=200, v_high=255,
                                        s_candidates=list(range(5, 50, 3)), morph_close_ksize=31,
-                                       ransac_iter=500, ransac_thresh=2.0)
+                                       ransac_iter=1500, ransac_thresh=2.0)
 
 
 def draw_centre(frame, ellipse):
