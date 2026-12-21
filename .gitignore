@@ -2,3 +2,6 @@
 Dataset_25.zip
 Dataset_25/
 .venv/
+# Python cache
+__pycache__/
+*.pyc
