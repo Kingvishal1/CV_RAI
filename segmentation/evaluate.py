@@ -8,13 +8,15 @@ Produces:
   figures/task1_best_worst.png       — Best/worst segmentation examples
   evals/results.json                 — Full numerical results for all methods
 
-Run:  python generate_task1_figures.py
-      python generate_task1_figures.py --worst 5   (show worst 5 images per method)
+Run:  python -m segmentation.evaluate
+      python -m segmentation.evaluate --worst 5   (show worst 5 images per method)
 """
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
 import argparse
 import glob
 import json
-import os
 import cv2
 import numpy as np
 import matplotlib.pyplot as plt
@@ -163,8 +165,6 @@ def evaluate_per_image(data, seg_fn):
 
 def run_all_evaluations(all_data):
     """Run every method on every difficulty once. Returns cached results."""
-    # cache[name][difficulty] = dict(fprs, tprs, ious, dices)  for sweep methods
-    # cache[name][difficulty] = dict(tpr, fpr, iou, dice, j)   for adaptive
     cache = {}
 
     for name, factory, thresholds, _, _ in SWEEP_METHODS:

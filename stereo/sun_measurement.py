@@ -12,14 +12,17 @@ compute depth from centre disparity, then measure:
     at various latitudes
 
 Run:
-  python sun_distance.py --left left.mp4 --right right.mp4
-  python sun_distance.py --left left.mp4 --right right.mp4 --velocity
+  python -m stereo.sun_measurement --left left.mp4 --right right.mp4
+  python -m stereo.sun_measurement --left left.mp4 --right right.mp4 --velocity
 """
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
 import argparse
 import cv2
 import numpy as np
 import matplotlib.pyplot as plt
-from stereo_depth import (rectify_pair, compute_disparity, segment_globe,
+from stereo.depth import (rectify_pair, compute_disparity, segment_globe,
                           fit_sphere, T, IMG_SIZE)
 
 
@@ -261,7 +264,7 @@ def _save_video_summary(all_results, out_path):
     ax2.axhline(mean_diams.mean() / 1000, color='r', ls='--', alpha=0.5,
                 label=f"mean={mean_diams.mean()/1000:.2f}m")
     ax2.set_xticks(x)
-    ax2.set_xticklabels([f"{a:.0f}°" for a in angles_deg])
+    ax2.set_xticklabels([f"{a:.0f}\u00b0" for a in angles_deg])
     ax2.set_ylabel("Diameter (m)")
     ax2.set_title("Per-axis diameter")
     ax2.legend()
@@ -355,7 +358,7 @@ def estimate_angular_velocity(left_video, right_video, step=1, fps=30.0,
       - Rectify stereo pair, segment sun, extract SIFT features on a globe patch
       - Project matched features onto a unit sphere (camera geometry)
       - Use Kabsch SVD to find the 3D rotation angle between frame pairs
-      - ω = angle / dt
+      - omega = angle / dt
 
     Also runs bottom_distance on each frame to get R (mm) from stereo.
 
@@ -475,7 +478,7 @@ def estimate_angular_velocity(left_video, right_video, step=1, fps=30.0,
 
 
 def surface_velocity_table(omega_rad_s, R_mm):
-    """Compute surface linear velocity at latitudes from -90° to +90°.
+    """Compute surface linear velocity at latitudes from -90 to +90.
 
     Parameters
     ----------
@@ -498,7 +501,7 @@ def surface_velocity_table(omega_rad_s, R_mm):
 
 def _save_velocity_vis(omegas, R_mm_values, frame_indices, flow_vis,
                        fps, out_path):
-    """Save velocity visualisation: flow image + ω over time + v(lat) curve."""
+    """Save velocity visualisation: flow image + omega over time + v(lat) curve."""
     n_plots = 2 + (1 if flow_vis is not None else 0)
     fig = plt.figure(figsize=(6 * n_plots, 5))
     fig.suptitle("Sun Globe Surface Velocity (Task 4b)", fontsize=14,
@@ -517,18 +520,18 @@ def _save_velocity_vis(omegas, R_mm_values, frame_indices, flow_vis,
     omegas = np.array(omegas)
     R_mm_arr = np.array(R_mm_values)
 
-    # 2. ω over time (omegas already in deg/s)
+    # 2. omega over time (omegas already in deg/s)
     ax2 = fig.add_subplot(1, n_plots, plot_i)
     time_s = np.array(frame_indices) / fps
     ax2.plot(time_s, omegas, 'b.-', markersize=3)
     med_omega = np.median(omegas)
     med_omega_rad = np.radians(med_omega)
     ax2.axhline(med_omega, color='r', ls='--', alpha=0.6,
-                label=f"median = {med_omega:.2f} °/s "
+                label=f"median = {med_omega:.2f} \u00b0/s "
                       f"({med_omega_rad:.4f} rad/s)")
     ax2.set_xlabel("Time (s)")
-    ax2.set_ylabel("Angular velocity (°/s)")
-    ax2.set_title("ω over time")
+    ax2.set_ylabel("Angular velocity (\u00b0/s)")
+    ax2.set_title("\u03c9 over time")
     ax2.legend(fontsize=8)
     ax2.grid(alpha=0.3)
     plot_i += 1
@@ -537,16 +540,16 @@ def _save_velocity_vis(omegas, R_mm_values, frame_indices, flow_vis,
     med_R = np.nanmedian(R_mm_arr)
     table = surface_velocity_table(med_omega_rad, med_R)
     lats = [t[0] for t in table]
-    vs_m_s = [t[1] / 1000 for t in table]  # mm/s → m/s
+    vs_m_s = [t[1] / 1000 for t in table]  # mm/s -> m/s
 
     v_eq = abs(med_omega_rad) * med_R / 1000
     ax3 = fig.add_subplot(1, n_plots, plot_i)
     ax3.plot(lats, vs_m_s, 'g-o', markersize=4)
     ax3.axhline(v_eq, color='r', ls='--', alpha=0.5,
                 label=f"equator = {v_eq:.3f} m/s")
-    ax3.set_xlabel("Latitude (°)")
+    ax3.set_xlabel("Latitude (\u00b0)")
     ax3.set_ylabel("Surface velocity (m/s)")
-    ax3.set_title("v(lat) = ω × R × cos(lat)")
+    ax3.set_title("v(lat) = \u03c9 \u00d7 R \u00d7 cos(lat)")
     ax3.legend(fontsize=8)
     ax3.grid(alpha=0.3)
 
@@ -589,7 +592,7 @@ def main():
         omegas_arr = np.array(omegas)
         R_arr = np.array(R_mm_values)
 
-        # IQR filtering: remove outlier ω values
+        # IQR filtering: remove outlier omega values
         q1, q3 = np.percentile(omegas_arr, [25, 75])
         iqr = q3 - q1
         mask_ok = (omegas_arr >= q1 - 1.5 * iqr) & (omegas_arr <= q3 + 1.5 * iqr)
@@ -602,10 +605,10 @@ def main():
 
         print(f"Processed {n_before} frame pairs (step={args.step}), "
               f"kept {len(omegas_arr)} after IQR filter")
-        print(f"Angular velocity ω:")
-        print(f"  median = {med_omega:.3f} °/s  "
+        print(f"Angular velocity \u03c9:")
+        print(f"  median = {med_omega:.3f} \u00b0/s  "
               f"({np.radians(med_omega):.4f} rad/s)")
-        print(f"  std    = {omegas_arr.std():.3f} °/s")
+        print(f"  std    = {omegas_arr.std():.3f} \u00b0/s")
         print(f"Sphere radius R = {med_R / 1000:.3f} m  "
               f"(diameter {2 * med_R / 1000:.3f} m)")
 
@@ -618,7 +621,7 @@ def main():
         print(f"  {'Latitude':>10s}  {'v (m/s)':>10s}  {'v (mm/s)':>10s}")
         print(f"  {'-' * 10}  {'-' * 10}  {'-' * 10}")
         for lat, v in table:
-            print(f"  {lat:>+10d}°  {v / 1000:>10.4f}  {v:>10.1f}")
+            print(f"  {lat:>+10d}\u00b0  {v / 1000:>10.4f}  {v:>10.1f}")
 
         # Sanity check
         v_eq = abs(med_omega_rad) * med_R / 1000

@@ -5,8 +5,11 @@ Task 2a/2b: centre of the AO and how much it swings (static camera).
 2b: do this through the whole video, then see how far the centre moves from its average position
     and how often the movement repeats.
 
-Run: python centre_tracking.py   (Q to stop early, nothing is saved then)
+Run: python -m tracking.centre   (Q to stop early, nothing is saved then)
 """
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
 import cv2
 import numpy as np
 import matplotlib.pyplot as plt

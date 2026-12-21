@@ -9,6 +9,9 @@ Task 3c/3d/3e: rotation period and angular velocity of the AO using SIFT.
 Run: python rotation_auto.py   (Q to stop)
 """
 import time
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
 from collections import deque
 import cv2
 import numpy as np

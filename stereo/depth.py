@@ -8,10 +8,12 @@ and reprojects to 3D to measure:
   - Height from ground (if camera height is known)
 
 Usage:
-  python stereo_depth.py left.png right.png
-  python stereo_depth.py left.png right.png --cam-height 1.5   # camera 1.5m above ground
+  python -m stereo.depth left.png right.png
+  python -m stereo.depth left.png right.png --cam-height 1.5   # camera 1.5m above ground
 """
-import sys
+import sys, os
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+
 import argparse
 import cv2
 import numpy as np
@@ -539,7 +541,7 @@ def main():
 
     # Summary text
     axes[1, 2].axis('off')
-    sep = '─' * 30
+    sep = '\u2500' * 30
     summary = (
         f"Globe Measurements\n"
         f"{sep}\n"

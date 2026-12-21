@@ -13,7 +13,7 @@ Keys: D / A = skip forward / back 10 s
 import cv2
 import numpy as np
 
-VIDEO = "Dataset_25/dualperspectives/view1.mp4"
+VIDEO = "Dataset_25/sun_long_1.mp4"
 DISPLAY_WIDTH = 1100
 SKIP_S = 10
 
