@@ -1,3 +1,4 @@
+import argparse
 import time
 import segmentation.segmentation as seg
 from segmentation.segmentation import SEGMENTERS
@@ -5,13 +6,12 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 
-def main():
+def main(sun_mode=False):
     img, gray_img = seg.load_image("Dataset_25/Easy/images/000005.png")
     img_u8 = (img * 255).astype(np.uint8)
 
-    # Use sun_yellow config for yellow/orange globes, blue config for blue globes
-    SUN_MODE = False  # Set False for blue globe
-    if SUN_MODE:
+    # sun (yellow/orange) or blue globe HSV limits, chosen with --sun
+    if sun_mode:
         hsv_h_low, hsv_h_high = 10, 35
         hsv_v_low, hsv_v_high = 100, 255
     else:
@@ -122,4 +122,8 @@ def main():
 # Distortion Coefficients:
 #  [[ 0.0372167  -0.05143012 -0.00175613  0.00036199  0.        ]]
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Compare Adaptive HSV at different RANSAC iterations on one image")
+    parser.add_argument("--sun", action="store_true",
+                        help="use the sun (yellow/orange) HSV limits instead of the blue globe ones")
+    args = parser.parse_args()
+    main(sun_mode=args.sun)
