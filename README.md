@@ -10,13 +10,14 @@
 
 COMP0241 - Computer Vision and Sensing - Final Project, UCL.
 
-Helios, the rotating model of the Sun in the Marshgate atrium (UCL East), is treated as an astronomical object (AO) and measured with cameras. The code:
+Helios, the rotating model of the Sun in the Marshgate atrium (UCL East), is treated as an astronomical object (AO) and measured with cameras to help plan a drone landing on it. The code follows the four tasks of the project brief:
 
-1. segments the AO from the background and compares several methods
-2. tracks its centre and measures how much it swings
-3. estimates its distance with a stereo camera pair
-4. estimates its rotation period and angular velocity, offline and in real time
-5. measures its diameter, roundness and surface speed
+| Task | Goal | Main scripts |
+|---|---|---|
+| **1. Extract the AO** (30%) | Segment the AO as a binary mask, combine methods, evaluate with ROC curves and tune parameters | `segmentation/` |
+| **2. Centre and height** (25%) | Find the AO centre, measure its swing, and estimate the height of its lowest point | `tracking/centre.py`, `stereo/sun_measurement.py` |
+| **3. Rotation cycle** (35%) | Manual, automatic, fast and real-time rotation estimates, and a two-view comparison | `rotation/` |
+| **4. Landing speed** (10%) | Diameter, radius consistency and surface speed against latitude | `stereo/sun_measurement.py` |
 
 ## Setup
 
@@ -57,62 +58,67 @@ Dataset_25/
 
 ## Repository structure
 
-| Path | What it is |
-|---|---|
-| `segmentation/segmentation.py` | All segmentation methods: B-R Ellipse, HSV Ellipse, Canny+Colour, HSV+RANSAC and **Adaptive HSV** (tries several saturation thresholds, fits an ellipse to each with RANSAC and keeps the best fit). Used by every other script. |
-| `segmentation/evaluate.py` | Evaluates all methods on the labelled dataset (IoU, Dice, Youden's J, ROC) and saves the report figures and `evals/results.json`. |
-| `segmentation/hsv_tuner.py` | Interactive sliders for tuning HSV, blur and morphology on one image. |
-| `tracking/centre.py` | Finds the AO centre in each frame (ellipse centre) and measures the swing over time. |
-| `stereo/depth.py` | Stereo calibration data, rectification, disparity and depth helpers. |
-| `stereo/sun_measurement.py` | Stereo measurement of the distance to the AO's lowest point, its diameter, the 10-axis circularity and (with `--velocity`) the surface speed. |
-| `stereo/capture.py` | Records synchronised stereo images or video from two USB cameras. |
-| `rotation/manual.py` | Video player with a crosshair, for timing a landmark by hand (manual rotation period). |
-| `rotation/auto.py` | Automatic rotation period (SIFT matches against a reference frame) and real-time angular velocity (SIFT + Kabsch). Also prints the processing time per frame. |
-| `utils/extract_frame.py` | Saves a single frame from a video. |
-| `evals/` | Saved evaluation results (`results.json`, `ransac_sweep.json`), ROC plots and `save_table.py` for making result tables. |
-| `report_figures/` | Figures used in the report. |
-| `main.py` | Quick demo comparing Adaptive HSV at different RANSAC iterations on one image. Uses the blue globe colour limits by default, or the sun limits with `--sun`. |
+| Path | Task | What it is |
+|---|---|---|
+| `segmentation/segmentation.py` | 1 | All segmentation methods: B-R Ellipse, HSV Ellipse, Canny+Colour, HSV+RANSAC and **Adaptive HSV** (tries several saturation thresholds, fits an ellipse to each with RANSAC and keeps the best fit). Used by every other script. |
+| `segmentation/evaluate.py` | 1 | Evaluates all methods on the labelled dataset (IoU, Dice, Youden's J, ROC) and saves the figures and `evals/results.json`. |
+| `segmentation/hsv_tuner.py` | 1 | Interactive sliders for tuning HSV, blur and morphology on one image. |
+| `main.py` | 1 | Quick demo comparing Adaptive HSV at different RANSAC iterations on one image. Uses the blue globe colour limits by default, or the sun limits with `--sun`. |
+| `tracking/centre.py` | 2a, 2b | Finds the AO centre in each frame (ellipse centre) and measures the swing over time. |
+| `stereo/depth.py` | 2c, 4 | Stereo calibration data, rectification, disparity and depth helpers. |
+| `stereo/sun_measurement.py` | 2c, 4a, 4b | Stereo distance to the AO's lowest point, diameter, 10-axis circularity and (with `--velocity`) surface speed. |
+| `stereo/capture.py` | data | Records synchronised stereo images or video from two USB cameras. |
+| `rotation/manual.py` | 3b | Video player with a crosshair, for timing a landmark by hand. |
+| `rotation/auto.py` | 3a, 3c–3f | Automatic rotation period (SIFT matches against a reference frame), per-frame timing, and real-time angular velocity (SIFT + Kabsch). |
+| `utils/extract_frame.py` | – | Saves a single frame from a video. |
+| `evals/` | 1 | Saved evaluation results (`results.json`, `ransac_sweep.json`), ROC plots and `save_table.py` for making result tables. |
+| `report_figures/`, `figures/` | – | Figures used in the report and README. |
 
 ## How to run
 
 Run everything from the repository root. Most scripts take their video path and settings from constants at the top of the file (`VIDEO`, `STEP`, `SHOW`, ...), so edit those to change the input. In any live window, press **Q** to stop.
 
-### 1. Segmentation
+### Task 1: Extract the AO from images
+
+- **1a. Two or more methods:** B-R Ellipse (colour), HSV Ellipse (colour) and Canny+Colour (edges), all in `segmentation/segmentation.py`.
+- **1b. Combined method:** Adaptive HSV joins HSV colour thresholding with a RANSAC ellipse fit (geometry) and picks the saturation threshold per image.
+- **1c. ROC curves:** each method sweeps one threshold (blueness for B-R and Canny, saturation for HSV) over the Easy, Medium and Hard test sets.
+- **1d. Parameter search:** a grid over RANSAC iterations and inlier distance for Adaptive HSV. The saved results are in `evals/ransac_sweep.json` and `evals/ransac_sweep.png`.
 
 ```bash
-python -m segmentation.evaluate               # all methods on Easy/Medium/Hard, saves figures/ and evals/results.json
+python -m segmentation.evaluate               # 1a-1c: all methods, ROC curves, metrics -> figures/ and evals/results.json
 python -m segmentation.evaluate --worst 5     # also show the 5 worst images per method
-python -m segmentation.hsv_tuner Dataset_25/Easy/images/000002.png
-python main.py                                # quick single-image demo (blue globe colour limits)
+python -m segmentation.hsv_tuner Dataset_25/Easy/images/000016.png   # tune HSV limits by hand on one image
+python main.py                                # single-image demo (blue globe colour limits)
 python main.py --sun                          # same demo with the sun (yellow/orange) colour limits
 ```
 
-### 2. Centre and swing
+### Task 2: Centre point and height
+
+- **2a. Geometric centre:** the centre of the Adaptive HSV ellipse in each frame.
+- **2b. Swing over time:** the centre is tracked through `sunbottom.mp4` with a static camera, and its displacement from the mean is plotted.
+- **2c. Height:** a calibrated stereo pair gives the distance to the AO's lowest point, checked against a laser measurement (`--gt-bottom`).
 
 ```bash
-python -m tracking.centre
+python -m tracking.centre                     # 2a + 2b -> report_figures/sunbottom_centre.png, sunbottom_swing.png
+python -m stereo.sun_measurement --left Dataset_25/stereo_up/video_left_000.mp4 --right Dataset_25/stereo_up/video_right_000.mp4 --step 60   # 2c
 ```
-Uses `Dataset_25/sunbottom.mp4` and every 20th frame, and saves `report_figures/sunbottom_centre.png` and `report_figures/sunbottom_swing.png`. Set `SHOW = False` to run faster.
+`tracking/centre.py` uses every 20th frame. Set `SHOW = False` to run faster.
 
-### 3. Stereo distance, diameter and surface speed
+### Task 3: Rotation cycle
+
+- **3a. Method:** SIFT features on a crop of the AO. Matching every frame with a reference frame gives one peak per rotation (period). Matching each frame with the one from 10 s earlier and fitting a 3D rotation (Kabsch) gives the angular velocity.
+- **3b. Manual estimate:** time a landmark crossing the crosshair by hand.
+- **3c. Automatic estimate:** peaks in the match count give each rotation length.
+- **3d. Faster than the video:** `rotation/auto.py` prints `FPS: x / Processing time: y` for every frame and a timing summary at the end. Use `STEP = 1` and `SHOW = False`.
+- **3e. Real-time angular velocity:** uses only the current and past frames, so it gives a value for every frame.
+- **3f. Two views:** run `rotation/auto.py` on `view1.mp4` and then `view2.mp4` (the two synchronised cameras) and compare.
 
 ```bash
-python -m stereo.sun_measurement --left Dataset_25/stereo_up/video_left_000.mp4 --right Dataset_25/stereo_up/video_right_000.mp4 --step 60
-python -m stereo.sun_measurement --left Dataset_25/stereo_up/video_left_000.mp4 --right Dataset_25/stereo_up/video_right_000.mp4 --velocity --step 30 --max-frames 3000
+python -m rotation.manual      # 3b: D / A = skip 10 s, M = mark a crossing, Q = stop and print the rotations
+python -m rotation.auto        # 3c-3e (3f: run once per view)
 ```
-- `--step`: use every n-th frame pair
-- `--gt-bottom`: laser distance in metres used for the error (default 21.181)
-- `--velocity`: estimate angular velocity and surface speed instead of the distance
-
-Figures are saved to the current folder.
-
-### 4. Rotation period and angular velocity
-
-```bash
-python -m rotation.manual      # D / A = skip 10 s, M = mark a crossing, Q = stop and print the rotations
-python -m rotation.auto        # automatic period + real-time angular velocity
-```
-The report uses `Dataset_25/dualperspectives/view1.mp4` (and `view2.mp4` for the comparison), so set `VIDEO` at the top of both files. For the timing results, use `STEP = 1` and `SHOW = False`.
+The report uses `Dataset_25/dualperspectives/view1.mp4` (and `view2.mp4` for 3f), so set `VIDEO` at the top of both files.
 
 **Example output.** A single frame of the live window from `rotation/auto.py`, shown only as an example:
 
@@ -121,6 +127,21 @@ The report uses `Dataset_25/dualperspectives/view1.mp4` (and `view2.mp4` for the
 - **Left:** the segmented AO, with the fitted ellipse in green.
 - **Right:** the 256×256 crop used for SIFT, with the detected features in yellow (only inside the central circle).
 - **Below the crop:** the number of matches with the reference frame, and live stats: video FPS, processing time per frame, time in the video, the current angular velocity and the rotation period it implies.
+
+### Task 4: Landing speed
+
+- **4a. Diameter and radius consistency:** the stereo distance and the ellipse size give the diameter, and 10 diameters at 18° steps give a circularity score.
+- **4b. Surface linear velocity:** angular velocity from SIFT + Kabsch on the stereo video, then v(φ) = ωR cos φ at different latitudes.
+
+```bash
+python -m stereo.sun_measurement --left Dataset_25/stereo_up/video_left_000.mp4 --right Dataset_25/stereo_up/video_right_000.mp4 --step 60                                  # 4a
+python -m stereo.sun_measurement --left Dataset_25/stereo_up/video_left_000.mp4 --right Dataset_25/stereo_up/video_right_000.mp4 --velocity --step 30 --max-frames 3000   # 4b
+```
+- `--step`: use every n-th frame pair
+- `--gt-bottom`: laser distance in metres used for the error (default 21.181)
+- `--velocity`: estimate angular velocity and surface speed instead of the distance and diameter
+
+Figures are saved to the current folder.
 
 ### Other tools
 
