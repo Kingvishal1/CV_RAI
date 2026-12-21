@@ -6,11 +6,11 @@ import numpy as np
 
 
 def main():
-    img, gray_img = seg.load_image("Dataset_25/Hard/images/000005.png")
+    img, gray_img = seg.load_image("Dataset_25/Easy/images/000005.png")
     img_u8 = (img * 255).astype(np.uint8)
 
     # Use sun_yellow config for yellow/orange globes, blue config for blue globes
-    SUN_MODE = True  # Set False for blue globe
+    SUN_MODE = False  # Set False for blue globe
     if SUN_MODE:
         hsv_h_low, hsv_h_high = 10, 35
         hsv_v_low, hsv_v_high = 100, 255
