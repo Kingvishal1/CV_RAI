@@ -51,7 +51,7 @@ Dataset_25/
 │   └── view2.mp4
 ├── sun_long_1.mp4               # earlier long rotation recordings (default in rotation/auto.py and rotation/manual.py)
 ├── sun_long_2.mp4
-├── sun1.mp4                     # short side-view clips for testing segmentation and centroid tracking
+├── sun1.mp4                     # short side-view clips for testing segmentation
 └── sun2.mp4
 ```
 
@@ -63,7 +63,6 @@ Dataset_25/
 | `segmentation/evaluate.py` | Evaluates all methods on the labelled dataset (IoU, Dice, Youden's J, ROC) and saves the report figures and `evals/results.json`. |
 | `segmentation/hsv_tuner.py` | Interactive sliders for tuning HSV, blur and morphology on one image. |
 | `tracking/centre.py` | Finds the AO centre in each frame (ellipse centre) and measures the swing over time. |
-| `tracking/centroid.py` | Simpler centroid tracker for any video, with a trajectory plot. |
 | `stereo/depth.py` | Stereo calibration data, rectification, disparity and depth helpers. |
 | `stereo/sun_measurement.py` | Stereo measurement of the distance to the AO's lowest point, its diameter, the 10-axis circularity and (with `--velocity`) the surface speed. |
 | `stereo/capture.py` | Records synchronised stereo images or video from two USB cameras. |
@@ -72,7 +71,7 @@ Dataset_25/
 | `utils/extract_frame.py` | Saves a single frame from a video. |
 | `evals/` | Saved evaluation results (`results.json`, `ransac_sweep.json`), ROC plots and `save_table.py` for making result tables. |
 | `report_figures/` | Figures used in the report. |
-| `main.py` | Quick demo comparing Adaptive HSV at different RANSAC iterations on one image. |
+| `main.py` | Quick demo comparing Adaptive HSV at different RANSAC iterations on one image. Uses the blue globe colour limits by default, or the sun limits with `--sun`. |
 
 ## How to run
 
@@ -84,7 +83,8 @@ Run everything from the repository root. Most scripts take their video path and 
 python -m segmentation.evaluate               # all methods on Easy/Medium/Hard, saves figures/ and evals/results.json
 python -m segmentation.evaluate --worst 5     # also show the 5 worst images per method
 python -m segmentation.hsv_tuner Dataset_25/Easy/images/000002.png
-python main.py                                # quick single-image demo
+python main.py                                # quick single-image demo (blue globe colour limits)
+python main.py --sun                          # same demo with the sun (yellow/orange) colour limits
 ```
 
 ### 2. Centre and swing
@@ -118,7 +118,6 @@ The report uses `Dataset_25/dualperspectives/view1.mp4` (and `view2.mp4` for the
 
 ```bash
 python -m stereo.capture                                   # record stereo pairs (S = save pair, R = record, Q = quit)
-python -m tracking.centroid Dataset_25/sun1.mp4 100        # track the centroid every 100 frames
 python utils/extract_frame.py Dataset_25/sunbottom.mp4 1000
 python evals/save_table.py evals/results.json
 ```
