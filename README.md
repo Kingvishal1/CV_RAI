@@ -10,7 +10,7 @@
 
 COMP0241 - Computer Vision and Sensing - Final Project, UCL.
 
-Helios, the 9 m rotating model of the Sun in the Marshgate atrium (UCL East), is treated as an astronomical object (AO) and measured with cameras. The code:
+Helios, the rotating model of the Sun in the Marshgate atrium (UCL East), is treated as an astronomical object (AO) and measured with cameras. The code:
 
 1. segments the AO from the background and compares several methods
 2. tracks its centre and measures how much it swings
