@@ -114,9 +114,9 @@ python -m rotation.auto        # automatic period + real-time angular velocity
 ```
 The report uses `Dataset_25/dualperspectives/view1.mp4` (and `view2.mp4` for the comparison), so set `VIDEO` at the top of both files. For the timing results, use `STEP = 1` and `SHOW = False`.
 
-**Example output.** A single frame of the live window from `rotation/auto.py` on `view1.mp4`, shown only as an example:
+**Example output.** A single frame of the live window from `rotation/auto.py`, shown only as an example:
 
-![Live window of rotation/auto.py](report_figures/rotation_auto_live.png)
+![Live window of rotation/auto.py](figures/rotation_auto.png)
 
 - **Left:** the segmented AO, with the fitted ellipse in green.
 - **Right:** the 256×256 crop used for SIFT, with the detected features in yellow (only inside the central circle).
