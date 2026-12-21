@@ -72,7 +72,7 @@ Dataset_25/
 | `utils/extract_frame.py` | Saves a single frame from a video. |
 | `evals/` | Saved evaluation results (`results.json`, `ransac_sweep.json`), ROC plots and `save_table.py` for making result tables. |
 | `report_figures/` | Figures used in the report. |
-| `main.py` | Quick demo comparing Adaptive HSV at different RANSAC iterations on one image. |
+| `main.py` | Quick demo comparing Adaptive HSV at different RANSAC iterations on one image. Uses the blue globe colour limits by default, or the sun limits with `--sun`. |
 
 ## How to run
 
@@ -84,7 +84,8 @@ Run everything from the repository root. Most scripts take their video path and 
 python -m segmentation.evaluate               # all methods on Easy/Medium/Hard, saves figures/ and evals/results.json
 python -m segmentation.evaluate --worst 5     # also show the 5 worst images per method
 python -m segmentation.hsv_tuner Dataset_25/Easy/images/000002.png
-python main.py                                # quick single-image demo
+python main.py                                # quick single-image demo (blue globe colour limits)
+python main.py --sun                          # same demo with the sun (yellow/orange) colour limits
 ```
 
 ### 2. Centre and swing
